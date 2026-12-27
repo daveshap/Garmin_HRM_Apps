@@ -1,0 +1,30 @@
+========================================================================================================
+GARMIN HRM WALK / HIKE — ENGINEERING & VALIDATION LOG (2026-12-27)
+========================================================================================================
+
+1. REAL-TIME 120S DFA ALPHA-1 + FIRSTBEAT RESPIRATION STAMINA GAUGE & STREAMLINED CAROUSEL
+--------------------------------------------------------------------------------------------------------
+- Added O(N) rolling 120-second Peng et al. (1995) / Rogers & Gronwald (2021) DFA Alpha-1 (`n = 4..16`
+  forward + reverse linear box detrending) to `CardioRespEngine.mc`:
+  - Uses 2-pass odd-reflected Bartlett zero-phase macro-detrending (`W = 16`, span 33 beats, matching
+    Kubios Lambda=500 ramp invariance so steep hill-climb HR ramps never inflate alpha-1) and pre-allocated
+    64-bit `Double` prefix-sum scratch arrays (`0` heap allocations during workout, `5s` recompute step).
+  - Enforces strict data-integrity gates: requires `strapConnected == true`, `>= 60` clean R-R beats in
+    the trailing `120,000 ms` window (`SYNC R-R · XX/60`), and `<= 10%` rejected artifacts (`SIGNAL NOISY`).
+  - Fuses autonomic load `L_alpha(alpha1)` with `15s`-smoothed unmodified native Garmin Firstbeat
+    `ActivityMonitor.Info.respirationRate` `L_fR(f_R)` into `strainPct` (`0..100%`), `staminaPct`
+    (`100..0%`), and a 4-state cardiopulmonary Wall Detector (`ALL-DAY CRUISE`, `CLIMB/PACE SURGE`,
+    `HEAT · DRIFT`, `REDLINE · WALL`).
+- Streamlined Active Page Carousel (`WorkoutSession.mc`, `WalkHikeView.mc`, `WalkHikeDelegate.mc`):
+  - `WALK` defaults to **4 core screens**: (1) `HR & Trend`, (2) `Distance/Time/Steps`, (3) `Zone Minutes`,
+    and (4) **`STAMINA` Video-Game Gauge** (`12`-segment armor/RPM bar with `VT2` & `VT1` ticks + giant
+    `STAMINA %` + `DFA A1` | `BR / MIN`).
+  - `HIKE` defaults to **5 core screens**: adds (5) **`CLIMB & STRAIN`** correlating the full-hike shaded
+    sky-blue **Elevation Silhouette** with the overlaid **Rising Strain (`0..100%`) Time-Series** above
+    giant `ASCENT` and `DESCENT` totals.
+  - Added non-pausing `Nav & Sunset Pages` toggle in `Hold UP -> HRM & OPTIONS` so `Compass/Pace` and
+    `Clock/Sunset` remain accessible on demand in the field without cluttering daily workouts.
+- Verification:
+  - FR965 Simulator Unit Tests: **23/23 PASS** (`failed=0, errors=0`).
+  - Host Static & `.mbc` Audit (`node tools/check_walk_hike.js`): **PASS**.
+  - Synced `docs/GARMIN_DESIGN_UI_UX_BIBLE.md` and `docs/GARMIN_ENGINEERING_BIBLE.md` to `Version: 1.03`.

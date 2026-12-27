@@ -1,0 +1,7 @@
+[2026-12-26] Added Live Whole-Activity Average Heart Rate (AVG HR) on Page 1 + Synced v1.01 Design & Engineering Bibles
+- WalkHikeView.mc: Added live whole-activity AVG HR readout (fB24 label + fB38 bold BPM value from WorkoutSession.averageHeartRateValue(), prioritizing native FIT Activity.Info.averageHeartRate with active-tick fallback) between the 134px hero BPM lockup and the full-session HR trend chart on Page 1, plus a subtle dashed average-HR reference line inside drawFullHrChart.
+
+[2026-12-26] Added System HR Spike Sanitizer, Anti-Harmonic R-R Split-Beat Recombiner, 15s +/-1.5% Flat Gate & Zone Fallback
+- WorkoutSession.mc: Added acceptSanitizedSystemHr() (5s grace window, 700ms 2-Hz tick deduplication, 4s upward split-beat spike guard, 2s consistent downward dropout guard) plus onboard OHR teardown restore so 1-second 77 -> 136 BPM static glitches never inflate maxHr or spike the HR chart.
+- CardioRespEngine.mc: Aligned MIN_FLAT_CAL_TICKS = 15 (15s) and tightened flat-ground baseline calibration to |grade| <= 1.5% so mild 2.0-2.5% inclines do not dilute Hill Impact deltas; backported the anti-harmonic cross-packet split-beat R-R recombiner.
+- ZoneTracker.mc: Added HR_ZONE_SPORT_RUNNING fallback when HR_ZONE_SPORT_GENERIC thresholds are unset.

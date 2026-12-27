@@ -1,0 +1,210 @@
+========================================================================================================
+GARMIN HRM WALK / HIKE — ENGINEERING & VALIDATION LOG (2026-12-16)
+========================================================================================================
+
+1. REAL-TIME R-R HRV, RESPIRATION, DFA ALPHA-1 & UNIFIED HILL IMPACT ENGINE (`CardioRespEngine.mc`)
+--------------------------------------------------------------------------------------------------------
+- User Goal:
+  - Leverage the HRM 600's sub-millisecond (`1/1024 s` = `0.98 ms`) beat-to-beat R-R interval stream,
+    respiration telemetry, and barometric/GPS trail grade to add real-time breathing/HRV telemetry
+    and a unified "Hill & Effort Impact on HR / Breathing / HRV" view working identically across
+    both **Walk** (`SPORT_WALKING`) and **Hike** (`SPORT_HIKING`) modes.
+
+- Multi-Tier R-R & Respiration Architecture:
+  1. Direct ANT+ Device Type `120` (`4.06 Hz`, `HrmManager.forwardAntPayload` -> `CardioRespEngine.onAntHrPayload`):
+     - Decodes Bytes 4..5 (`Heart Beat Event Time`, `1/1024 s` uint16) and Byte 6 (`Heart Beat Count`),
+       handling 16-bit timer wraparound (`65535 -> 0`) and duplicate `4.06 Hz` repeats (`dCount == 0`).
+     - Decodes **Data Page 4** Bytes 2..3 (`Previous Heart Beat Event Time`) to recover both exact
+       consecutive R-R intervals across 2-beat RF intervals (`dCount == 2`).
+     - Decodes **Data Page 7** Byte 1 (`0..100%`) to surface live HRM 600 battery percentage
+       (`HRM 600 · 86%`) directly on the Pre-Start Lobby lock card.
+  2. Direct BLE GATT `0x2A37` (`CardioRespEngine.onBleHrPayload`):
+     - Parses Flag bit `0x10` variable-length `uint16` R-R interval arrays (`1/1024 s` -> `ms`) across
+       both 8-bit and 16-bit HR formats and optional Energy Expended offsets.
+  3. Native Garmin OS Tier 3 Bridge (`WorkoutSession.registerBeatIntervalListener`):
+     - Registers `Sensor.registerSensorDataListener` with `{:period => 1, :heartBeatIntervals => {:enabled => true}}`.
+     - Strictly quarantines incoming intervals whenever `!hrm.isConnected()` so pulse-smoothed wrist
+       optical HR intervals never corrupt chest-strap HRV or DFA alpha-1, and yields automatically
+       whenever direct ANT+/BLE R-R packets arrived within the last `2.5 s`.
+  4. Dual-Source Respiration Fusion + Locomotor-Respiratory Coupling:
+     - Combines `ActivityMonitor.getInfo().respirationRate` (Firstbeat breaths/min) with a real-time
+       R-R Respiratory Sinus Arrhythmia (`RSA`) zero-crossing cycle detector (`8..58 BR/min`) so
+       breathing telemetry keeps updating even on steep high-HR climbs where `ActivityMonitor`
+       occasionally returns `null`.
+     - Pairs live breathing rate against step cadence (`stepsPerBreathLabel()`) to display a
+       self-identifying locomotor-respiratory ratio (`4 STP/BR`, `3 STP/BR`, `2 STP/BR`, or `REST`).
+
+- Connect IQ VM Watchdog Optimization (Caught in Live FR965 Simulator Stress Run #1):
+  - Synthetic multi-minute batch seeding in the FR965 simulator tripped Garmin's VM bytecode-count
+    watchdog inside nested `rMSSD` and `DFA α1` loops.
+  - Refactored `CardioRespEngine.mc` for strict VM instruction efficiency (`~71.8 / 763.6 kB` total app RAM):
+    * Eliminated per-beat heap allocations (`median5InPlace()` uses pre-allocated 5-slot scratch array
+      for the `24%` ectopic dry-pad spike filter).
+    * Replaced per-beat looped `rMSSD` with an **`O(1)` sliding 18-pair squared-difference ring buffer**
+      (`0` inner loops per heartbeat).
+    * Replaced `O(N * numScales)` nested box detrending in `recomputeDfaAlpha1()` with an **`O(N)`
+      cumulative prefix-sum linear detrender** (`P1[k] = sum(y)`, `P2[k] = sum(y^2)`, `Pk[k] = sum(k*y)`),
+      evaluating every forward and reverse box `[a, a+n)` across `n in [4, 6, 8, 10, 12, 16]` in `O(1)`.
+
+
+2. EIGHT-PAGE AVIONICS EXPANSION & BLIND VISUAL AUDITS (`V8 -> V9 -> V10`)
+--------------------------------------------------------------------------------------------------------
+- Added **Page 7 (`PAGE_RESP_HRV`)** and **Page 8 (`PAGE_HILL_IMPACT`)** for both Walk and Hike modes
+  (with symmetric 8-dot top page indicator and `.FIT` developer record graphs for `HRV rMSSD` and
+  `Breathing Rate`):
+  - **Page 7 (`PAGE_RESP_HRV`):** `134 px` Breathing Rate + steel-blue non-alarm `[ 3 STP/BR ]`
+    coupling pill above `BR / MIN`, with lower 2-up `HRV · MS` (`rMSSD`) and `AEROBIC · α1` (`DFA α1`:
+    green `>= 0.75`, amber `0.50..0.74`, coral `< 0.50`). On strap disconnect, preserves all field
+    labels (`-- STP/BR`, `BR / MIN`, `HRV · MS`, `AEROBIC · α1`) and blanks values cleanly to `--`
+    under the single top `[↻ NO STRAP]` alert pill (zero duplicate red status banners).
+  - **Page 8 (`PAGE_HILL_IMPACT`):** Upper 2-up `GRADE` (`+15%`, `0%`, `-9%`) and Minetti (2002)
+    `HILL COST` (`2.5x`, `1.0x`, `0.7x`), above a `─── VS FLAT ───` section divider and three full-span
+    `190 px` **center-zero bipolar deviation bars (`HR`, `BR`, `HRV`)** anchored to a shared vertical
+    white Flat-Cruise Datum (`x = 203`):
+    * Blind Visual Critic V8 flagged three UX flaws on the initial Page 7/8 draft: (1) bare `[ 3:1 ]`
+      lacked a unit tag, (2) plotting `HRV -62%` rightward past the baseline tick while plotting `+10%`
+      leftward contradicted the signed numeric delta, and (3) `174 px` tracks left a dead black gap
+      before right-aligned numbers and used pastel lavender/blue on flat cruise.
+    * Blind Visual Critic V9 verified the center-zero bipolar refactor and caught four final refinements:
+      (1) `3:1 STP` collided with rhythmic-breathing `inhale:exhale` notation and its solid coral fill
+      resembled a fault alert -> switched to unambiguous `[ 3 STP/BR ]` inside a steel-blue instrument pill;
+      (2) Page 7 disconnected state replaced `BR / MIN` with `STRAP NEEDED`, erasing the hero field's
+      label and duplicating `[↻ NO STRAP]` -> preserved `BR / MIN` + `-- STP/BR` labels cleanly;
+      (3) near-zero bars on Page 8 (`HR 0`, `BR +1`) bled green pixels to the left of the white center
+      zero tick -> eliminated the double-sided near-zero marker, squared inner zero-datum butt-joins,
+      and formatted `0` cleanly without `+0`;
+      (4) added the inline `─── VS FLAT ───` baseline divider so the reference datum is self-explanatory
+      on both `0%` flat walks and `+15%` mountain climbs.
+    * Blind Visual Critic V10 verified the zero-bleed fix and caught two final polish items:
+      (1) placing `BR / MIN` directly underneath `[ 3 STP/BR ]` visually attached `BR / MIN` to the
+      right-hand coupling pill while leaving `37` / `--` unlabeled on the left -> gave both columns
+      explicit dedicated top headers (`BR / MIN` directly over giant `112 px` `37`, and `RHYTHM`
+      directly over `[ 3 STP/BR ]`), plus `WATCH 50%` on Lobby;
+      (2) unified the 3-row Page 8 full-scale spans (`+/-45 BPM`, `+/-24 BR/min`, `+/-90% HRV`) and
+      locked `Mint / Gold / Coral` severity thresholds directly to normalized bar deflection
+      (`<33%` Mint, `33..64%` Gold, `>=65%` Coral) so coral-red bars (`HR +32` = `71%`, `HRV -72%` = `80%`)
+      always deflect proportionally further than amber-gold bars (`BR +12` = `50%`).
+    * Blind Visual Critic V11 verified Page 8 (`v8_scene4` & `v8_scene5` PASS) and caught that the
+      boxed `[ 3 STP/BR ]` pill on Page 7 shifted horizontally on disconnect (`--` vs `37`) and mimicked
+      an interactive button rather than oversized telemetry -> promoted Page 7 to a fixed-column
+      4-quadrant crosshair (`BR / MIN` `37` | `STEPS / BR` `2.8` in `96 px` sky-blue over `HRV · MS` `9` |
+      `AEROBIC · α1` `0.50` in `76 px`, with identical `--` placeholders across all 4 quadrants on drop).
+
+
+3. `1:1` 60-FPS LAUNCH TRAILER (`promo/WalkHike_HRM_Launch_1x1.mp4`) — OPAQUE SWIPE FIX & ZERO-SACCADE CENTER LOCK
+--------------------------------------------------------------------------------------------------------
+- Fixed vertical page-scroll transparency bug (Pillow masked `paste()` was copying `alpha = 0` from the
+  scrolling body buffer onto the AMOLED dial; switched to `alpha_composite` over opaque `#000000`).
+- Reorganized the entire `38.00s` `1080 × 1080` `60 fps` launch trailer (`render_launch_video_v5.py`)
+  around single-focal-point dead-center short-form viewing (`x = 540` foveal lock, zero left/right
+  watch jumps, dead-center `"HRM DISCONNECTED"` master-warning opening hook, all 8 avionics pages
+  including Page 7 Breathing/HRV and Page 8 Live Hill Impact, and dead-center finale lockup).
+
+
+4. REAL-WORLD WALK FEEDBACK UPGRADE: OMNIDIRECTIONAL TOUCH SWIPING & 3-PAGE AFTER-ACTION REPORT
+--------------------------------------------------------------------------------------------------------
+- User Feedback after Real-World Walk #1:
+  1. Make pages swipable via touch for easier in-walk navigation.
+  2. Expand the post-save After-Action Report with fuller totals, Exercise Load, and Acute:Chronic
+     Load Ratio (`ACWR`).
+
+- Omnidirectional Touch Swipe & Walking-Speed Drag Support (`WalkHikeDelegate.mc`):
+  - Root Cause of Swipe Friction on FR965:
+    * `onSwipe` previously swallowed `SWIPE_LEFT` and `SWIPE_RIGHT` as no-ops (despite the horizontal
+      8-dot top page indicator cueing horizontal swipes), while `onBack()` intercepted `SWIPE_RIGHT`
+      when paused/saved.
+    * Garmin FR965's built-in `SwipeEvent` requires `< 250 ms` and `>= 90 px` travel (`simulator.json`),
+      dropping slower walking-speed thumb drags (`260..800 ms` or `54..89 px`) that arrive via `onDrag`.
+  - Solution:
+    * Returned `false` from `onBack()` so physical `BACK/LAP` routes exclusively to `onKey(KEY_ESC)`
+      while touchscreen `SWIPE_RIGHT` routes cleanly to page navigation.
+    * Enabled both vertical (`SWIPE_UP` / `SWIPE_DOWN`) and horizontal (`SWIPE_LEFT` / `SWIPE_RIGHT`)
+      swipes, plus `onDrag` (`>= 54 px` immediate stroke trigger) and `onFlick`, unified under a
+      `280 ms` touch-only debounce (`mLastTouchTurnAtMs`) so fast flicks never double-step while
+      physical `UP`/`DOWN` button clicks remain zero-latency.
+
+- Exercise Load, 7d:28d Acute:Chronic Load Ratio (`LoadHistoryEngine.mc`) & 4-Page Swipable AAR:
+  - Added `LoadHistoryEngine.mc`: integrates 1-Hz Firstbeat/Banister exponential HR-Reserve + uphill
+    slope cost Exercise Load (anchored with native Firstbeat `Activity.Info.trainingEffect` when
+    available), persists a 35-day daily load table in `Application.Storage` (`"loadHistV1"`), and
+    automatically backfills unrecorded past days (`1..28d`) from `UserProfile.getUserActivityHistory()`
+    and `ActivityMonitor.getHistory()` so `LOAD RATIO` (`ACWR`) is populated on Day 1.
+  - Replaced the single-card saved screen with a 4-page touch-swipable After-Action Report (`PHASE_SAVED`,
+    using un-boxed avionics section headers and a single bottom `[ DONE ]` button after Blind Visual
+    Critic V13 flagged top-capsule button competition and shrunken `A / B` compound numbers on a 3-page
+    draft):
+    * Page 1 (`WALK SAVED` / `HIKE SAVED`): `DIST · MI`, `TIME`, `PACE / MI`, `STEPS`.
+    * Page 2 (`LOAD RATIO`): Giant `1.14 OPTIMAL` / `1.44 HIGH` directly tethered above a `0.8..1.3`
+      labeled emerald sweet-spot corridor gauge, over standalone `ACUTE · 7D` and `CHRONIC · AVG` loads.
+    * Page 3 (`LOAD & RECOVERY`): `EXER LOAD`, `TRAIN EFFECT`, `RECOVERY`, `CALORIES`.
+    * Page 4 (`CARDIO & CLIMB`): `AVG HR`, `MAX HR`, `ASCENT · FT`, `DESCENT · FT` (all muted-grey headers).
+
+
+5. DEEP-DIVE TELEMETRY & .FIT RECORDING AUDIT AFTER REAL-WORLD HIKE TEST #2 (SPLIT-BRAIN FIX & EPOC CALIBRATION)
+--------------------------------------------------------------------------------------------------------
+- Field Symptom Reported After 1-Mile Hike Test:
+  - Recording the exact same 1-mile neighborhood walk in **HIKE** mode produced **Exercise Load = `2`**
+    and **`0` Recovery Time** with **wrong Max HR** inside Garmin Connect (compared to **Exercise Load = `8`**
+    on earlier Walk #1), whereas our app's on-watch After-Action Report showed **Exercise Load `15+`**
+    and a higher **Max HR**.
+
+- Root Causes Uncovered:
+  1. **Connect IQ Radio Hijack Split-Brain (`HrmManager.mc` stealing the HRM 600 from Garmin's `.FIT` Recorder):**
+     - Garmin's `ActivityRecording.Session` and Firstbeat Analytics (Exercise Load / Peak EPOC, Training Effect,
+       Recovery Time, `.FIT` Max HR, and `.FIT` Avg HR) ONLY consume Garmin's native OS `Toybox.Sensor`
+       (`SENSOR_HEARTRATE`) pipeline; `FitContributor` developer fields only render supplementary charts.
+     - `mBlePassiveOnly` previously reset to `false` on every app launch, causing `HrmManager` to open
+       a raw `Ant.GenericChannel` (Device Type `120`) at `t = 0` (including immediately inside the `1s`
+       `Sensor.disableSensorType(SENSOR_HEARTRATE)` gap during `reconnectNow()`) and call
+       `BluetoothLowEnergy.pairDevice(bestResult)` at `t = 4s`.
+     - On Walk #1, Garmin's native OS connected over Open BLE *first*, kicking our duplicate `pairDevice()`
+       handle (`< 3` packets) into Tier 3 passive BLE mode—so Garmin's `.FIT` file recorded real chest-strap
+       HR + R-R and scored **Exercise Load = `8`**.
+     - On Hike #2, Connect IQ's `pairDevice()` won the race and grabbed the FR965 Bluetooth controller's
+       single BLE central ACL connection to the HRM 600's MAC address *before* Garmin's native `Sensor`
+       stack connected. Locked out of the paired HRM 600, Garmin's `.FIT` recorder silently fell back to
+       laggy/cold wrist optical HR (low Max HR, Exercise Load = `2`, `0` Recovery Time), while our app UI
+       displayed `hrm.strapBpm()` and `mMaxHr` from our hijacked CIQ BLE GATT socket!
+  2. **Mixed `.FIT` vs. Local HR Getters & Un-Expiring `mSystemHr` (`WorkoutSession.mc`):**
+     - `effectiveHeartRate()` prioritized `hrm.strapBpm()` over `Activity.Info.currentHeartRate`, and
+       `maxHeartRateValue()` returned `mMaxHr` whenever `mMaxHr > ai.maxHeartRate` (even when Garmin's `.FIT`
+       session had a lower `ai.maxHeartRate`), masking the divergence between screen and `.FIT` file.
+     - `mSystemHr` never expired to `null` if `Sensor.Info.heartRate` dropped to `null`, and `HrmManager`
+       could seed a placeholder `70`/`72` BPM on initial beacon arrival before native `Sensor` latched.
+  3. **Missing Firstbeat Sub-Threshold EPOC Clearance & Over-Weighted Low-TE Anchor (`LoadHistoryEngine.mc`):**
+     - Raw `1.45 * Banister TRIMP` integrates linearly from `HRR = 0` without Firstbeat's aerobic
+       clearance (off-kinetics) below `VT1` (`HRR < 0.62`), scoring an `~18.5-min` 1-mile walk at
+       `~108–112 bpm` (`HRR ~ 0.40`) at **`15–17`** instead of Firstbeat's true **`~8`**.
+     - `computeBlendedWorkoutLoad()` ignored `nativeTe < 1.0` and used `10.0 * TE^2.25` (`TE 1.2 -> 15.1`,
+       ~2x Firstbeat's real `TE 1.0–1.2 -> 6.5–8.5` Peak EPOC curve) at only `25%` blend weight.
+
+- Architectural & Mathematical Fixes Implemented:
+  1. **Zero-Hijack Native-First HRM 600 Verifier (`HrmManager.mc` + static ban in `tools/check_walk_hike.js`):**
+     - Permanently removed `BluetoothLowEnergy.pairDevice()` and `HrmAntReceiver` (`Ant.GenericChannel` `120`),
+       and added `releaseAnyLegacyCiqBlePairings()` on startup so Garmin's native `Toybox.Sensor` +
+       `ActivityRecording.Session` ALWAYS owns 100% of the HRM 600 connection undisturbed.
+     - Added `refreshNativeRegisteredHrm()` via `Sensor.getRegisteredSensors(Sensor.SENSOR_HEARTRATE)` to
+       prioritize the exact `:bleAddress` / `.name` paired in native watch settings and refuse false `STRAP`
+       lock if all registered external HRMs are toggled `enabled == false` in watch settings.
+     - Added a `2.0s` uncontested native radio head-start (`NATIVE_CONNECT_HEADSTART_MS = 2000`) on launch and
+       after `Sensor.enableSensorType(SENSOR_HEARTRATE)` in `reconnectNow()`, removed all placeholder BPM
+       values (`70`/`72`), and required live native `Sensor` HR freshness (`<= 8s`) so `STRAP` only illuminates
+       when Garmin's native `.FIT` pipeline is actively receiving HR.
+  2. **100% Unified `.FIT` Session Telemetry (`WorkoutSession.mc` & `CardioRespEngine.mc`):**
+     - `effectiveHeartRate()` reads directly from `Activity.Info.currentHeartRate` / fresh `Sensor.Info.heartRate`
+       (`6s` staleness expiry), `resolveSessionHrStats()` locks `AVG HR` and `MAX HR` strictly to Garmin's
+       finalized `.FIT` session values (`mSession.stop()` called before summary snapshot in `saveSession()`),
+       and `:heartBeatIntervals` listener refreshes automatically after any manual native sensor power-cycle.
+  3. **Firstbeat Sub-Threshold EPOC Clearance & `trainingEffect` Calibration (`LoadHistoryEngine.mc`):**
+     - Added `epocClearanceFactor(hrr)` (`0.34 + 0.66 * ((hrr - 0.20) / 0.42)^2` below `HRR = 0.62`, `1.0` above)
+       and `teToExerciseLoad(te) = 6.5 * te^2.48` (`55%` Firstbeat `Activity.Info.trainingEffect` + `45%` HRR-EPOC
+       across `TE >= 0.10`), plus matching `SPORT_WALKING` / `SPORT_HIKING` historical backfill rates:
+       * `18.5m` 1-mile walk (`~110 bpm`, `TE ~ 1.05`) -> **Exercise Load `7–8`** (matches Garmin Connect = `8`).
+       * `18m` low-HR stroll (`~88 bpm`, `TE ~ 0.60`)  -> **Exercise Load `2`** (matches Garmin Connect = `2`).
+       * `45m` brisk Z2 walk (`~112 bpm`, `TE ~ 2.1`)  -> **Exercise Load `~33`**.
+       * `60m` steep Z3 hike (`~144 bpm`, `+15%`, `TE ~ 3.4`) -> **Exercise Load `~140`**.
+  4. **Verification:**
+     - `node tools/check_walk_hike.js`: `PASS` (including permanent ban on `pairDevice` and `Ant.GenericChannel`).
+     - FR965 simulator unit tests: `23/23 PASS` (`0` warnings, `0` failures).
+     - Release `.prg` (`-r -O 2p -w`, `0` warnings) written to both `bin/Garmin_HRM_Walk_Hike.prg` and
+       `source/Garmin_HRM_Walk_Hike.prg`.

@@ -1,0 +1,18 @@
+<strings>
+    <string id="AppName">Breath HRM</string>
+    <string id="MenuResume">Resume</string>
+    <string id="MenuSave">Save Breathwork</string>
+    <string id="MenuReconnect">Reconnect HRM Now</string>
+    <string id="MenuDiscard">Discard Session</string>
+    <string id="MenuClearStrap">Forget Saved Strap</string>
+    <string id="ConfirmDiscard">Discard this session?</string>
+    <string id="FitHrvLabel">HRV rMSSD</string>
+    <string id="FitHrvUnits">ms</string>
+    <string id="FitRsaLabel">RSA Swing</string>
+    <string id="FitRsaUnits">bpm</string>
+    <string id="FitCohLabel">Coherence</string>
+    <string id="FitCohUnits">%</string>
+    <string id="FitPeakRsaLabel">Peak RSA Swing</string>
+    <string id="FitAvgCohLabel">Avg Coherence</string>
+    <string id="FitEndHrvLabel">Final HRV rMSSD</string>
+</strings>

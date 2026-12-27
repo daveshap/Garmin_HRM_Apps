@@ -1,0 +1,116 @@
+========================================================================================================
+GARMIN HRM BREATHING BIOFEEDBACK — ENGINEERING & VALIDATION LOG (2026-12-21)
+========================================================================================================
+
+1. INITIAL ARCHITECTURE, 5 CLINICAL PROTOCOLS & ZERO-HIJACK R-R BIOFEEDBACK ENGINE
+--------------------------------------------------------------------------------------------------------
+- Project Goal:
+  - Fork the proven Forerunner 965 (`fr965`, `454x454` AMOLED) + Garmin HRM 600 hardware stack from
+    `Garmin_HRM_Walk_Hike` / `SkyRingGarmin` into a dedicated real-time cardiorespiratory biofeedback
+    instrument (`Breath HRM`, unique UUID `4b7e31d8c2a946f18e50b39d7a24c6f8`).
+
+- Key Architecture & Lessons Applied Upfront (Zero Duplicated Bugs):
+  1. **Zero-Hijack Native HRM 600 Verification (`HrmManager.mc`):**
+     - Never calls `BluetoothLowEnergy.pairDevice()` or opens raw `Ant.GenericChannel` (120).
+     - Never gates BLE scanning or `AntPlus.RunningDynamics` on `Sensor.getRegisteredSensors()` returning
+       entries (straps paired in Garmin's system *Sensors & Accessories* menu return 0 CIQ items).
+     - Uses `3.5s` max BLE scan ceiling (`15.0s` connected rest, `<1s` immediate stop on first beacon)
+       and releases `AntPlus.RunningDynamics` once locked over BLE.
+  2. **Strict HRM 600 Lock Gate + Onboard Wrist Optical HR Suppression (`BiofeedbackSession.mc`):**
+     - Strictly requires `hrm.isConnected() == true` before starting a biofeedback session.
+     - Calls `Sensor.disableSensorType(Sensor.SENSOR_ONBOARD_HEARTRATE)` once the strap locks (with a
+       `3.5s` proof-window safety watchdog) so wrist optical PPG does not blend into the R-R stream.
+  3. **Zero GPS & `15 Hz <-> 1 Hz <-> 0 Hz` AMOLED Power Discipline:**
+     - Omitted `Positioning` permission completely from `manifest.xml`.
+     - Zero `Attention.backlight()` calls (preventing `BacklightOnTooLongException` during stationary
+       5-15 minute breathing sessions on AMOLED hardware).
+     - Runs smooth `66ms` (`~15 Hz`) pacer rendering only during `PHASE_ACTIVE && DISPLAY_MODE_HIGH_POWER`,
+       scales automatically to `1000ms` (`1 Hz`) in Lobby / Paused / Low-Power Orbiting AOD / Display Off,
+       and powers down completely (`0 Hz`, radios & sensors OFF) in `PHASE_SAVED` and `onStop()`.
+  4. **Native Garmin Connect Breathwork `.FIT` Recording + Hotkey-Exit Auto-Save:**
+     - Records using `:sport => Activity.SPORT_TRAINING, :subSport => Activity.SUB_SPORT_BREATHING` with
+       6 `FitContributor` developer fields (`HRV rMSSD`, `RSA Swing`, `Coherence`, `Peak RSA Swing`,
+       `Avg Coherence`, `Final HRV rMSSD`), and auto-saves sessions `>= 10s` on direct hotkey exit.
+  5. **Physiological R-R Artifact Filter Calibration Caught by Unit Test:**
+     - Simulator unit testing on `22 BPM` peak-to-trough `0.1 Hz` resonance waves caught that a walking-tuned
+       `28%` 5-beat trailing-median filter clipped genuine deep-exhale vagal beats (`~35%` drift from
+       4-second-old inhale median). Refined filter to `<= 42%` single-beat step + `<= 58%` 5-beat median
+       ceiling with 2-beat re-anchoring—rejecting `2x` missed beats while preserving 100% of deep resonance
+       vagal swings.
+     - Batched `recomputeRmssd()` and `recomputeCoherence()` once per `onRrIntervals()` callback rather than
+       per beat inside the loop, cutting callback CPU work by 2-4x.
+
+- Regression, Unit Test & Blind Visual Verification:
+  - `node tools/check_biofeedback.js`: **`PASS`** (9 Monkey C modules, zero String `==` bugs, zero 32-bit timer
+    sentinels, zero GPS permission, zero `Attention.backlight`, zero radio hijack calls, paired `enableSensorEvents`,
+    onboard OHR suppression verified, 4-level AA `.mbc` icon cache verified).
+  - FR965 simulator unit tests (`monkey-tests.jungle`): **`7/7 PASS`** (`failed=0, errors=0, 0 warnings`) covering
+    Resonance/Box phase waves, 5-stage Resonance Finder with 20s washout, CU Boulder `5x6` IMST sets & 60s HR
+    recovery drops, phase-invariant `2x2` OLS Quadrature Coherence (`109 deg` baroreflex phase lead), strict
+    HRM 600 start gate, native-menu `getRegisteredSensors()` dual-channel startup, onboard OHR suppression,
+    and 32-bit `System.getTimer()` wraparound.
+  - Blind Visual Verification Progression across 6 FR965 Simulator Screens:
+    * **Pass V1 (`FAIL`):** Caught off-center two-row alignment in Lobby strap card, tight inner diaphragm
+      circle clearance around `EXHALE`, flat preview `ECG HR` seed trace + right Y-axis label alignment on
+      Dual-Wave Page 2, bar value colliding with header + duplicate `PEAK ΔHR` on Resonance Finder Page 3,
+      and wide gap in `5.5 BR/M` hero lockup on Saved Summary.
+    * **Fixes Applied:** Pixel-width centered both Lobby strap rows (`dc.getTextWidthInPixels`), expanded
+      inner diaphragm ring to `R = 70..96 px`, smoothed sub-beat `mWaveSmoothBpm` interpolation + `22 px`
+      bottom wave margin + flush right-aligned Y-axis ticks, increased 5-stage bar header/footer margins +
+      deduplicated Page 3 Resonance Finder metrics (`STAGE` | `COH` | `HRV MS`), and tightly locked `5.5 BR/M`
+      on a shared centered baseline.
+    * **Pass V2 (`6/6 PASS`):** All 6 screens (Pre-Start Lobby, Page 1 Concentric Pacer Ring, Page 2 Dual-Wave
+      Breath/ECG Oscilloscope, Page 3 5-Stage Resonance Bars, Saved Personal Resonance Report, and Low-Power
+      Orbiting AOD) verified clean, balanced, legible, and bezel-safe.
+  - Release `.prg` binaries (`-r -O 2p -w`, `0` warnings) compiled and verified identical at `bin\` and `source\`.
+
+2. FIELD-TEST REFINEMENTS: SPLIT-BEAT HR SPIKE ELIMINATION, STICKY SWIPE DETENTS & MAX-AWAKE HOLD
+--------------------------------------------------------------------------------------------------------
+- Field Observations on Physical FR965 + HRM 600:
+  1. Occasional 1-2s HR spikes (`77 >> 136 BPM`) across multiple modes before returning immediately to normal.
+  2. Middle page (`Page 2/3` Dual-Wave Oscilloscope) on IMST felt jumpy/slippery and easy to scroll past.
+  3. AMOLED display fell asleep too quickly when monitoring motionless; requested keeping screen awake as long
+     as hardware safely allows.
+
+- Root Causes Identified & Fixed:
+  1. **Split-Beat R-Wave / Chest-EMG Double-Trigger & 3-Beat Median HR Smoothing (`BiofeedbackEngine.mc` +
+     `BiofeedbackSession.mc`):**
+     - *Root Cause:* `77 BPM` (`779 ms`) -> `136 BPM` (`441 ms`, `~0.5x`) occurs when deep diaphragmatic or
+       resistive IMST inhalation causes chest EMG or a prominent T-wave to double-trigger the strap's R-wave
+       detector once inside a single cardiac cycle (`[440 ms, 440 ms]`). Previously, `mConsecutiveRejects < 2`
+       rejected the first `440 ms` half-interval (`rejects = 1`) and accepted the second `440 ms` half-interval
+       (`rejects = 2` -> `60000 / 440 = 136.4 BPM`) directly into `mInstBpm` for 1-2 seconds.
+     - *Fix:*
+       * **Layer 1 (Split-Beat Recombiner):** Captures premature sub-beat fragments (`140 ms <= rr < 0.74 * anchor`)
+         across both single-packet and cross-packet callbacks (including 2-way `[440, 440]`, sub-270ms `[230, 550]`,
+         and 3-way `[200, 210, 370]` chatter) and recombines them into the exact true cardiac interval when their
+         sum matches `0.76x..1.34x` of `anchorRr`, while cleanly dropping orphaned glitches.
+       * **Layer 2 (Asymmetric Physiological Step Filter + 4-Beat Consistent Re-Anchor):** Enforces single-beat
+         shortening `rr >= 0.74 * prev` (blocking sudden upward BPM jumps) while preserving vagal exhale
+         lengthening up to `rr <= 1.42 * prev`, and requires `>= 4` consecutive mutually consistent (`+-15%`)
+         beats before re-anchoring (plus clean baseline re-acquisition after `> 4.5s` strap gaps).
+       * **Layer 3 (3-Beat Median + `~2.5s` Rolling Display BPM & Lobby Sanitizer):** Drives displayed live HR
+         and session min/max HR through a 3-beat median (`mMed3Rr`) + `0.38/0.62` rolling display filter
+         (and guards Lobby/fallback BLE `0x2A37` `mSystemHr` against 1-3s `+32%` spikes), while keeping validated
+         beat-to-beat intervals unattenuated for textbook `rMSSD`, `RSA dHR`, and `2x2` Quadrature Coherence.
+  2. **Single-Detent Touch Page Turning (`BiofeedbackDelegate.mc`):**
+     - *Root Cause:* Unlike `WalkHikeDelegate.mc`, `BiofeedbackDelegate.mc` lacked a shared drag/swipe cooldown
+       and cleared drag state before Garmin OS fired its trailing `onSwipe()` on finger release—causing a single
+       normal swipe from Page 1 to step once in `onDrag()` (`1 -> 2`) and a second time in `onSwipe()` (`2 -> 3`),
+       skipping straight past the middle page (`Page 2`).
+     - *Fix:* Added gesture-locked `mSwipeSuppressedForGesture` (preserved across `DRAG_TYPE_STOP` to consume the
+       trailing OS `onSwipe`), raised `DRAG_SWIPE_THRESHOLD_PX` to `68 px`, enforced a `450 ms` `TOUCH_TURN_COOLDOWN_MS`
+       across `onDrag` / `onSwipe` / post-swipe `onTap`, and added tactile `feedbackTick()` detents on every page turn.
+  3. **Burn-In-Safe Maximum Screen-Awake Hold (`BiofeedbackSession.mc` + `BiofeedbackDelegate.mc`):**
+     - *Root Cause:* Garmin FR965 gesture display timeout dims the screen after `4-8 seconds` of wrist stillness,
+       while holding `Attention.backlight(true)` continuously past `60 seconds` throws `BacklightOnTooLongException`.
+     - *Fix:* Added managed `manageScreenKeepAwake()` pulsing `Attention.backlight(true)` every `3.0s` (inside
+       `try / catch`) up to a safe **`48-second` high-power window** (`KEEP_AWAKE_MAX_WINDOW_MS = 48000`), resting
+       briefly for `5.0s` in live `1 Hz` Low-Power AOD to reset hardware burn-in protection before automatically
+       re-waking for the next `~52-56s` bright window—and latching a fresh `48s` bright window on every wrist-tilt
+       wake, tap, swipe, or key press (toggleable via `Screen Hold: Max Awake / Standard` in `Tune` and `Paused` menus).
+
+- Validation:
+  - `node tools/check_biofeedback.js`: **`PASS`**.
+  - FR965 simulator unit tests (`monkey-tests.jungle`): **`10/10 PASS`** (`failed=0, errors=0, 0 warnings`).
+  - Release `.prg` binaries (`-r -O 2p -w`, `0` warnings) rebuilt and verified matching at `bin\` and `source\`.

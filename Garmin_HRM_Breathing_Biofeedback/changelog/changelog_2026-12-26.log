@@ -1,0 +1,8 @@
+[2026-12-26] Shortened IMST Exhale to 2.5s + Added Breaths-Left Countdown & SET DONE Cue + Synced v1.01 Bibles
+- BreathProtocol.mc: Shortened IMST release phase (outMs) from 4000ms (4.0s) to 2500ms (2.5s) for a crisp 4.5s loaded cycle (2.0s POWER IN + 2.5s RELEASE; updated fixed durations to 375s for 5x6, 225s for 3x10, 135s for 1x30). Added :breathsLeft and :isFinalExhale to protocol snapshots, switching the final rep's exhale phaseLabel to "SET DONE" ("ALL DONE" on the last set) the instant the final POWER IN finishes.
+- BiofeedbackView.mc: Added bold inside-ring breaths-left countdown ("6 LEFT" .. "1 LEFT" in gold -> "LAST!" on final POWER IN -> emerald-green "SET DONE" + "0 LEFT" on final exhale) with SET X/Y in the top-right header pill and "NEXT #X" during inter-set rest.
+- tests/ProtocolAndDspTests.mc: Updated IMST protocol unit test for 2.5s exhale timing, :breathsLeft countdown, and "SET DONE" / "ALL DONE" final-exhale transitions.
+
+[2026-12-26] Clinical 120s Resonance Finder Stages + Anti-Harmonic Zero-Alloc R-R DSP Backport
+- BreathProtocol.mc: Upgraded FINDER_STAGE_MS from 90,000ms to 120,000ms (2:00 per stage = 10:00 total, 100s steady-state scored window after 20s washout per Lehrer & Vaschillo clinical guidelines) so 4.5 and 5.0 br/min stages capture >= 7-8 full steady-state breaths.
+- BiofeedbackEngine.mc: Backported the >= 3-beat anchor requirement and mConsecutiveRecombines < 2 cap to make 1/2x sub-harmonic R-R locks impossible during high-HR IMST sets, and replaced per-beat array allocations in medianOfRecentRr() with pre-allocated mSortTmp[5].
