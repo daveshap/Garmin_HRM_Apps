@@ -20,6 +20,18 @@ class BiofeedbackApp extends Application.AppBase {
         }
     }
 
+    public function onInactive(state as Dictionary?) as Void {
+        if (mSession != null) {
+            (mSession as BiofeedbackSession).setAppActive(false);
+        }
+    }
+
+    public function onActive(state as Dictionary?) as Void {
+        if (mSession != null) {
+            (mSession as BiofeedbackSession).setAppActive(true);
+        }
+    }
+
     public function getInitialView() as [Views] or [Views, InputDelegates] {
         if (mSession == null) {
             mSession = new BiofeedbackSession();

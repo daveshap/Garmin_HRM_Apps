@@ -1,4 +1,5 @@
 import Toybox.Lang;
+import Toybox.System;
 import Toybox.Test;
 
 (:test)
@@ -229,5 +230,46 @@ function onboardOpticalHrSuppressesWhenStrapLocksRestoresOnDropAndWatchdogProtec
 
     sess.stopAppServices();
     sess2.stopAppServices();
+    return true;
+}
+
+(:test)
+function lobbyBackgroundSuspendAndIdleSleepShutDownAllRadios(logger as Test.Logger) as Boolean {
+    var sess = new WorkoutSession();
+    sess.startAppServices();
+    var t0 = System.getTimer();
+    sess.notifyUserInteraction(t0);
+    Test.assertEqual(sess.areRuntimeServicesActive(), true);
+    Test.assertEqual(sess.isGpsHardwareEnabled(), true);
+    Test.assertEqual(sess.hrm.isRadioActive(), true);
+
+    // 1. Backgrounding via FR965 hotkey in PHASE_LOBBY shuts down 100% of GPS, BLE, ANT+, HR & timers
+    sess.setAppActive(false);
+    Test.assertEqual(sess.areRuntimeServicesActive(), false);
+    Test.assertEqual(sess.isGpsHardwareEnabled(), false);
+    Test.assertEqual(sess.hrm.isRadioActive(), false);
+    Test.assertEqual(sess.hrm.isBleScanning(), false);
+
+    // Returning to foreground in PHASE_LOBBY cleanly wakes services
+    sess.setAppActive(true);
+    Test.assertEqual(sess.areRuntimeServicesActive(), true);
+    Test.assertEqual(sess.isGpsHardwareEnabled(), true);
+
+    // 2. Idle Lobby Auto-Sleep (>= 180s screen-off without activity start) shuts down 100% of radios
+    var tWake = System.getTimer();
+    sess.notifyUserInteraction(tWake);
+    Test.assertEqual(sess.checkLobbyIdleSleep(tWake + 60000, WorkoutSession.DISPLAY_OFF), false);
+    Test.assertEqual(sess.checkLobbyIdleSleep(tWake + 185000, WorkoutSession.DISPLAY_OFF), true);
+    Test.assertEqual(sess.isLobbySleeping(), true);
+    Test.assertEqual(sess.areRuntimeServicesActive(), false);
+    Test.assertEqual(sess.isGpsHardwareEnabled(), false);
+    Test.assertEqual(sess.hrm.isRadioActive(), false);
+
+    // User tap/button wakes Lobby cleanly
+    sess.notifyUserInteraction(tWake + 190000);
+    Test.assertEqual(sess.isLobbySleeping(), false);
+    Test.assertEqual(sess.areRuntimeServicesActive(), true);
+
+    sess.stopAppServices();
     return true;
 }

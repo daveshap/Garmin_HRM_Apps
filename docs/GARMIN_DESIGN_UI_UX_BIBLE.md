@@ -1,6 +1,6 @@
 # Garmin AMOLED Design, UI & UX Bible (Visual Dictionary)
 
-- **Version:** `1.04`
+- **Version:** `1.05`
 - **Effective Date:** `2026-12-27`
 - **Target Hardware & SDK:** Garmin Forerunner 965 (`fr965`, `454 × 454` round AMOLED, 5-button + capacitive touchscreen, Connect IQ 5.2 / SDK 9.2.0) + Garmin HRM 600
 - **Monorepo Single Source of Truth (`C:\Garmin_HRM_Apps`):**
@@ -8,6 +8,7 @@
   2. `Garmin_HRM_Breathing_Biofeedback/` (HRV / RSA & IMST Biofeedback HRM)
   3. `Garmin_HRM_Mobility/` (3D Posture Sphere & Autonomic Mobility HRM)
   4. `Garmin_HRM_4x4/` (Norwegian 4x4, Hill Max HR Calibration & Hill Intervals HRM)
+  5. `Garmin_HRM_Cycling/` (Road, Gravel & MTB Cycling HRM with Virtual Power & 2-Layer Stamina Cap)
   *(Companion watch-face repository: `C:\SkyRingGarmin`)*
 - **Canonical Sync Rule:** `C:\Garmin_HRM_Apps\docs\GARMIN_DESIGN_UI_UX_BIBLE.md` and `C:\Garmin_HRM_Apps\docs\GARMIN_ENGINEERING_BIBLE.md` are the single canonical Bible pair for the entire HRM-centric app suite (enforced by `node tools/check_all.js` with zero duplicate per-app copies). Bump `Version` whenever a new visual pattern or field-tested UX rule is ratified.
 
@@ -160,12 +161,12 @@ In `System.DISPLAY_MODE_LOW_POWER`:
 
 ### 5.7 Video-Game Stamina / RPM Gauge & Dual Terrain-Strain Correlation Chart
 - **Video-Game Stamina Cockpit (`PAGE_STAMINA`):**
-  - **4-State Wall Detector Banner (`y = 104..108`):** `ALL-DAY CRUISE` (Emerald), `CLIMB SURGE` / `PACE SURGE` (Amber), `HEAT · DRIFT` (Orange-Amber), `REDLINE · WALL` (Crimson), `SYNC R-R · XX/60` (Cyan warmup), `SIGNAL NOISY` (Amber artifact gate), or `STRAP REQUIRED` (Crimson).
-  - **Giant Stamina Tank Hero (`y = 166..170`):** `104–112 px` Bold `0..100` number paired with right-stacked `%` and `STAM`.
-  - **12-Segment Armor / Shift-Light Bar (`x = 60..393, y = 224..246`, `12 × 25 px` blocks, `3 px` gaps):** Discrete blocks shift semantic tank color (`>= 55%` Emerald, `22..54%` Amber, `< 22%` Redline Crimson; charges in dim Cyan across the initial `60`-beat warmup) with vertical `VT2` (after block 3) and `VT1` (after block 7) threshold ticks.
-  - **2-Column Engine Split (`y = 280..342`):** Giant `76 px` Bold **`DFA A1`** (left) | **`BR / MIN`** (right).
-- **Dual Terrain-Strain Correlation Card (`PAGE_CLIMB_STRAIN` / `PAGE_RUN_ELEV`):**
-  - Renders the full-workout **Shaded Sky-Blue Elevation Silhouette** (`[minElev..maxElev]`) as the terrain backdrop and overlays the **`3.5–4 px` Rising Cardiopulmonary Strain Curve** on a fixed **`0..100%` absolute Y-axis** (with dashed `45%` VT1 and `82%` Redline guides and top-left `ELEV +grade%` / top-right `STRAIN XX%` headers) so low aerobic strain never auto-scales into looking like redline and heat/fatigue drift stays visually obvious after terrain flattens.
+  - Always label the hero metric explicitly (`STAMINA` above `XX%` or `STAM` beside it) so cause banners (`HEAT DRIFT · CAP 88%`) are never misread as the hero percentage itself.
+  - **2-Layer Continuous RPG Stamina + Durability Ceiling Bar (`Cycling HRM`):** Precision continuous bar (`336 × 24 px`, `r = 8`) rendering exact-proportion current Stamina (`0..stamPct%`) from the left, subtle `25/50/75%` interior quarter notches across the dark open recoverable track, and an exact-proportion right-end crimson hatched **Durability Max-Tank Cap** (`capPct%..100%`) separated by a `3 px` crimson ceiling wall + `2 px` inset gap.
+  - **12-Segment Armor / Shift-Light Bar (`Walk/Hike`, `4x4`):** Discrete blocks (`12 × 25 px`, `3 px` gaps) shifting semantic tank color (`>= 55%` Emerald, `22..54%` Amber, `< 22%` Crimson).
+  - **2-Column Engine Split (`y = 280..342`):** Giant matched-font **`DFA A1`** (left) | **`BR / MIN`** (right).
+- **Dual Terrain-Strain Correlation Card (`PAGE_CLIMB_STRAIN` / `PAGE_CLIMB_POWER` / `PAGE_RUN_ELEV`):**
+  - Keep the **Elevation Silhouette** visually recessive (muted slate-charcoal backdrop capped to `<= 65%` of plot height in Cycling so it never collides visually with the `100%` Strain ceiling or competes with the bright foreground trace) and render the **`4 px` Rising Cardiopulmonary Strain Curve** as the sole glowing foreground curve on an explicit **`100%` / `0%`** absolute Y-axis.
 
 ---
 

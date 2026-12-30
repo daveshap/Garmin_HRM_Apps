@@ -20,6 +20,18 @@ class MobilityApp extends Application.AppBase {
         }
     }
 
+    public function onInactive(state as Dictionary?) as Void {
+        if (mSession != null) {
+            (mSession as MobilitySession).setAppActive(false);
+        }
+    }
+
+    public function onActive(state as Dictionary?) as Void {
+        if (mSession != null) {
+            (mSession as MobilitySession).setAppActive(true);
+        }
+    }
+
     public function getInitialView() as [Views] or [Views, InputDelegates] {
         if (mSession == null) {
             mSession = new MobilitySession();

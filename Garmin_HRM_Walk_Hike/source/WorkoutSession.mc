@@ -87,6 +87,12 @@ class WorkoutSession {
     private var mDisplayTickCount as Number = 0;
     private var mLastDisplayMode as Number = DISPLAY_HIGH_POWER;
     private var mLastHrmState as Number = HrmManager.STATE_SEARCHING;
+    private var mAppActive as Boolean = true;
+    private var mLobbySleeping as Boolean = false;
+    private var mLastUserInteractAtMs as Number? = null;
+
+    public static const LOBBY_IDLE_SLEEP_MS = 180000;
+    public static const LOBBY_IDLE_AWAKE_SLEEP_MS = 300000;
 
     // Pre-start missing-strap warning gate: first press warns, second press confirms wrist HR.
     // Stored as nullable start timestamp (NEVER -1, because System.getTimer() is negative after 24.85d uptime!).
@@ -225,15 +231,77 @@ class WorkoutSession {
         return currentSystemDisplayMode();
     }
 
+    public function setAppActive(active as Boolean) as Void {
+        mAppActive = active;
+        if (!active) {
+            if (mPhase == PHASE_LOBBY || mPhase == PHASE_SAVED) {
+                shutdownRuntimeHardware();
+            } else {
+                unregisterBeatIntervalListener();
+                hrm.suspendPassiveRadios();
+            }
+            return;
+        }
+        var nowMs = System.getTimer();
+        mLastUserInteractAtMs = nowMs;
+        if (mPhase == PHASE_LOBBY) {
+            mLobbySleeping = false;
+            if (!mServicesRunning) {
+                startAppServices();
+            }
+        } else if (mPhase == PHASE_ACTIVE || mPhase == PHASE_PAUSED) {
+            syncOnboardOpticalHrState(nowMs);
+            syncBeatIntervalListener();
+        }
+        WatchUi.requestUpdate();
+    }
+
+    public function notifyUserInteraction(nowMs as Number) as Void {
+        mLastUserInteractAtMs = nowMs;
+        if (mPhase == PHASE_LOBBY && mLobbySleeping) {
+            mLobbySleeping = false;
+            if (mAppActive && !mServicesRunning) {
+                startAppServices();
+            }
+            WatchUi.requestUpdate();
+        }
+    }
+
+    public function isLobbySleeping() as Boolean {
+        return mLobbySleeping;
+    }
+
+    public function checkLobbyIdleSleep(nowMs as Number, dispMode as Number) as Boolean {
+        if (mPhase != PHASE_LOBBY || !mServicesRunning) {
+            return false;
+        }
+        if (mLastUserInteractAtMs == null) {
+            mLastUserInteractAtMs = nowMs;
+            return false;
+        }
+        var idleMs = Fmt.elapsedMs(nowMs, mLastUserInteractAtMs as Number);
+        var limitMs = (dispMode == DISPLAY_HIGH_POWER) ? LOBBY_IDLE_AWAKE_SLEEP_MS : LOBBY_IDLE_SLEEP_MS;
+        if (idleMs >= limitMs) {
+            mLobbySleeping = true;
+            shutdownRuntimeHardware();
+            WatchUi.requestUpdate();
+            return true;
+        }
+        return false;
+    }
+
     public function startAppServices() as Void {
         if (mPhase == PHASE_SAVED) {
             return;
         }
+        mLobbySleeping = false;
         enableHeartRateSensor();
         enableSatIqGps();
         hrm.setWorkoutPaused(mPhase == PHASE_PAUSED);
         hrm.startListening();
-        mHrJumpGraceUntilMs = System.getTimer() + 5000;
+        var nowMs = System.getTimer();
+        mHrJumpGraceUntilMs = nowMs + 5000;
+        mLastUserInteractAtMs = nowMs;
         syncBeatIntervalListener();
         if (!mUiTimerRunning) {
             mUiTimer.start(method(:onSecondTimer), 1000, true);
@@ -394,16 +462,21 @@ class WorkoutSession {
     }
 
     private function disableHeartRateSensor() as Void {
-        if (mOnboardHrSuppressed && (Sensor has :enableSensorType) && (Sensor has :SENSOR_ONBOARD_HEARTRATE)) {
-            try {
-                Sensor.enableSensorType(Sensor.SENSOR_HEARTRATE);
-                Sensor.enableSensorType(Sensor.SENSOR_ONBOARD_HEARTRATE);
-            } catch (e0) {
-            }
-        }
         try {
             Sensor.enableSensorEvents(null);
-        } catch (e) {
+        } catch (eEv) {
+        }
+        if ((Sensor has :enableSensorType) && (Sensor has :SENSOR_ONBOARD_HEARTRATE)) {
+            try {
+                Sensor.enableSensorType(Sensor.SENSOR_ONBOARD_HEARTRATE);
+            } catch (eOhr) {
+            }
+        }
+        if (Sensor has :disableSensorType) {
+            try {
+                Sensor.disableSensorType(Sensor.SENSOR_HEARTRATE);
+            } catch (eDis) {
+            }
         }
         try {
             Sensor.setEnabledSensors([] as Array<Sensor.SensorType>);
@@ -521,7 +594,7 @@ class WorkoutSession {
     // and batches samples in 2-second periods (cutting high-rate VM callbacks by 50% while active
     // and by 100% in Lobby, Paused, Saved, and Wrist-only sessions).
     private function syncBeatIntervalListener() as Void {
-        var shouldListen = mServicesRunning && (mPhase == PHASE_ACTIVE) && hrm.isConnected();
+        var shouldListen = mAppActive && mServicesRunning && (mPhase == PHASE_ACTIVE) && hrm.isConnected();
         if (shouldListen) {
             registerBeatIntervalListener();
         } else {
@@ -736,9 +809,18 @@ class WorkoutSession {
 
         mDisplayTickCount += 1;
         var dispMode = currentSystemDisplayMode();
+        if (mPhase == PHASE_LOBBY) {
+            if (mLastDisplayMode != DISPLAY_HIGH_POWER && dispMode == DISPLAY_HIGH_POWER) {
+                mLastUserInteractAtMs = nowMs;
+            }
+            if (checkLobbyIdleSleep(nowMs, dispMode)) {
+                mLastDisplayMode = dispMode;
+                return;
+            }
+        }
         var curHrmState = hrm.state();
         var hrmChanged = (curHrmState != mLastHrmState);
-        var shouldDraw = shouldRequestDisplayUpdate(dispMode, mDisplayTickCount, mLastDisplayMode, hrmChanged);
+        var shouldDraw = mAppActive && shouldRequestDisplayUpdate(dispMode, mDisplayTickCount, mLastDisplayMode, hrmChanged);
         mLastDisplayMode = dispMode;
         mLastHrmState = curHrmState;
 
@@ -1250,6 +1332,11 @@ class WorkoutSession {
         mFitStepsField = null;
         mFitHrvField = null;
         returnToLobby();
+    }
+
+    public function exitSavedApp() as Void {
+        stopAppServices();
+        System.exit();
     }
 
     public function returnToLobby() as Void {

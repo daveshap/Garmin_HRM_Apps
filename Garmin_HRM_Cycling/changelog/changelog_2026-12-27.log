@@ -1,0 +1,26 @@
+[2026-12-27] Garmin_HRM_Cycling v1.0.0 — Initial Release & Visual Verification
+
+ARCHITECTURE & FEATURES
+- Created new HRM-first cycling WatchApp (`Cycling HRM`, UUID `d4a7e915b2684c3fa81e590c73d6b241`) for FR965 (SDK 9.2.0).
+- Implemented 3 Lobby cycling modes (`ROAD`, `GRAVEL`, `MTB`) mapping cleanly to native `.FIT` `SPORT_CYCLING` + `SUB_SPORT_ROAD` / `SUB_SPORT_GRAVEL_CYCLING` / `SUB_SPORT_MOUNTAIN` with `<= 15`-char session names (`"Road Cycling"`, `"Gravel Ride"`, `"Mountain Bike"`).
+- Built `CyclingPowerEngine.mc` implementing Martin et al. (1998) cycling physics:
+  * 15-second barometric altitude grade ring with FR965 DEM `> 6 m/s` jump guard (`ENG-013`).
+  * Ideal-gas local air density from watch barometer (`Activity.Info.ambientPressure`) + `Toybox.Weather` temp/pressure.
+  * Sheltered meteorological wind projection onto GPS travel vector (`Activity.Info.track`, staleness-gated `<= 2h`).
+  * Automatic hardware upgrade to real ANT+/BLE `currentPower` and instant `0 W` zero-cadence coast clamp (`SENSOR_BIKECADENCE` / `SENSOR_BIKEPOWER` / `SENSOR_BIKESPEED`).
+  * Strict Gravity Fraction `>= 65%` (`>= 4%` grade sustained `>= 5s`) gate for high-confidence `CLIMB` virtual power and Layer-2 Ride Durability Max-Tank Ceiling (`W/BPM` + `W/BR` checkpoint retention vs opening climb baseline; flat headwinds strictly excluded).
+- Integrated proven zero-hijack `HrmManager.mc` + `HR_ZONE_SPORT_BIKING` `ZoneTracker.mc` + `180`-beat unboxed `Float32` `CardioRespEngine.mc` (`DFA a1` + Firstbeat `BR / MIN`) + single-detent `CyclingDelegate.mc` (`ENG-001`..`ENG-029`).
+- Built streamlined 5-page active UI + 3-page native Firstbeat After-Action Report + dimmed `~60%` AOD.
+
+BUGS CAUGHT & FIXED DURING VERIFICATION
+1. [UNIT TEST CATCH] `CyclingPowerEngine.pushSmoothedWatts()` summed `mPwrRing[0..mPwrCount-1]` after coast reset zeroed `mPwrCount` without resetting `mPwrHead`, causing the first real power-meter sample after a coast to average an older ring slot. Fixed via `resetPowerSmooth()` resetting both `mPwrHead` and `mPwrCount` on coast/source transitions.
+2. [VISUAL AUDIT V1 CATCH] GPS icon used `"S"` (footprints glyph from Walk/Hike atlas) instead of `"G"` (GPS fix reticle). Swapped to `"G"` everywhere.
+3. [VISUAL AUDIT V1 CATCH / ENG-007] `HrmManager.stopListening()` did not clear `mState = STATE_SEARCHING`, risking stale green connected lock on `returnToLobby()`. Fixed cleanly inside `stopListening()`.
+4. [VISUAL AUDIT V1 CATCH] Lobby top tiles, Page 1 HR chart bottom corners, and AAR 3/3 header sat too close to circular bezel `R_safe = 213 px`. Adjusted coordinates mathematically (`>= 12..29 px` verified circular bezel clearance across all 11 screens).
+5. [VISUAL AUDIT V2 -> V3 POLISH] Upgraded Page 4 Stamina to explicit `STAMINA` hero + continuous exact-proportion 2-layer RPG bar (eliminating 12-block quantization error and double-red tick clutter); muted Page 5 terrain silhouette to slate backdrop (`<= 64%` height) beneath glowing foreground `0..100%` Strain curve with consistent `100%`/`0%` labels; enlarged Page 2 bottom `DIST | TIME` split; scaled AAR 2/3 primary `TE` hero (`fB76`) above secondary `RECOVERY`/`CALORIES` (`<= fB56`); and color-keyed AAR 3/3 `CLIMB ~W · CAP XX%`.
+
+VERIFICATION
+- Release build (`-r -O 2p -w`): 0 warnings, 77,804 bytes (`bin/Garmin_HRM_Cycling.prg == source/Garmin_HRM_Cycling.prg`, SHA-256 `DDF59AA82CB5`).
+- FR965 simulator `(:test)` suite: `PASSED (passed=11, failed=0, errors=0)`.
+- Static & binary audit (`tools/check_cycling.js`): PASS (`10` modules, 4-level AA `.mbc`, zero-hijack, zero-`addLap`, dual `.prg` parity).
+- Visual audit: 11 high-res FR965 simulator frames rendered (Lobby, 5 Active pages, 3 AAR pages, 2 Edge States) across 3 blind-critic iterations.

@@ -99,6 +99,7 @@ function singleDetentTouchSwipesNeverSkipMiddlePagesAndKeepAwakeCapsUnder48s(log
 
     // 3. Burn-in-safe 48s Max-Awake hold enters rest at >= 48,000ms and resets after 5s AOD rest
     var tStart = System.getTimer();
+    sess.notifyUserInteraction(tStart);
     sess.manageScreenKeepAwake(tStart + 4000, MobilitySession.DISPLAY_HIGH_POWER, MobilitySession.DISPLAY_HIGH_POWER);
     Test.assertEqual(sess.isKeepAwakeCoolingDown(), false);
 
@@ -111,6 +112,34 @@ function singleDetentTouchSwipesNeverSkipMiddlePagesAndKeepAwakeCapsUnder48s(log
     Test.assertEqual(sess.isKeepAwakeCoolingDown(), false);
     Test.assert(sess.backlightPulseCountForTest() > pCool);
 
+    // Arm-down / Sleep-Mode DISPLAY_OFF MUST NEVER auto-wake via Attention.backlight(true)!
+    sess.manageScreenKeepAwake(tStart + 110000, MobilitySession.DISPLAY_HIGH_POWER, MobilitySession.DISPLAY_HIGH_POWER);
+    var pOff = sess.backlightPulseCountForTest();
+    sess.manageScreenKeepAwake(tStart + 112000, MobilitySession.DISPLAY_OFF, MobilitySession.DISPLAY_HIGH_POWER);
+    sess.manageScreenKeepAwake(tStart + 120000, MobilitySession.DISPLAY_OFF, MobilitySession.DISPLAY_OFF);
+    Test.assertEqual(sess.backlightPulseCountForTest(), pOff);
+
     sess.stopAppServices();
+
+    // Lobby backgrounding + 3-minute Idle Lobby Auto-Sleep + zero Lobby backlight pulses
+    var lobbySess = new MobilitySession();
+    lobbySess.startAppServices();
+    var tl = System.getTimer();
+    var lp0 = lobbySess.backlightPulseCountForTest();
+    lobbySess.manageScreenKeepAwake(tl + 4000, MobilitySession.DISPLAY_HIGH_POWER, MobilitySession.DISPLAY_HIGH_POWER);
+    Test.assertEqual(lobbySess.backlightPulseCountForTest(), lp0);
+
+    lobbySess.setAppActive(false);
+    Test.assertEqual(lobbySess.areRuntimeServicesActive(), false);
+    Test.assertEqual(lobbySess.hrm.isRadioActive(), false);
+
+    lobbySess.setAppActive(true);
+    var tl2 = System.getTimer();
+    lobbySess.notifyUserInteraction(tl2);
+    Test.assertEqual(lobbySess.checkLobbyIdleSleep(tl2 + 185000, MobilitySession.DISPLAY_OFF), true);
+    Test.assertEqual(lobbySess.isLobbySleeping(), true);
+    Test.assertEqual(lobbySess.areRuntimeServicesActive(), false);
+
+    lobbySess.stopAppServices();
     return true;
 }

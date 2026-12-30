@@ -204,9 +204,12 @@ if (fs.existsSync(iconPng) && fs.existsSync(iconFnt)) {
     fail('Missing resources/fonts/icons24.png or icons24.fnt');
 }
 
-// 7. Built release binary freshness & SHA-256 parity
+// 7. Single canonical release binary in bin/ (forbid stale duplicate .prg in source/)
 const binPrg = path.join(ROOT, 'bin', 'Garmin_HRM_4x4.prg');
 const srcPrg = path.join(ROOT, 'source', 'Garmin_HRM_4x4.prg');
+if (fs.existsSync(srcPrg)) {
+    fail('Duplicate source/Garmin_HRM_4x4.prg found (binaries belong strictly in bin/)');
+}
 if (fs.existsSync(binPrg)) {
     const binStat = fs.statSync(binPrg);
     const b1 = fs.readFileSync(binPrg);
@@ -216,15 +219,8 @@ if (fs.existsSync(binPrg)) {
     } else {
         fail('bin/Garmin_HRM_4x4.prg is STALE (older than newest source/*.mc file)');
     }
-    if (fs.existsSync(srcPrg)) {
-        const b2 = fs.readFileSync(srcPrg);
-        const h2 = crypto.createHash('sha256').update(b2).digest('hex').toUpperCase();
-        if (h1 === h2) {
-            pass('source/Garmin_HRM_4x4.prg matches bin/Garmin_HRM_4x4.prg SHA-256');
-        } else {
-            fail('source/Garmin_HRM_4x4.prg SHA-256 mismatch vs bin/Garmin_HRM_4x4.prg');
-        }
-    }
+} else {
+    fail('Missing bin/Garmin_HRM_4x4.prg');
 }
 
 if (failures > 0) {

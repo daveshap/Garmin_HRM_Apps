@@ -1,0 +1,13 @@
+<fitContributions>
+    <fitField id="0" displayInChart="true" sortOrder="0" precision="0"
+        chartTitle="@Strings.FitClimbPowerLabel" dataLabel="@Strings.FitClimbPowerLabel"
+        unitLabel="@Strings.FitPowerUnits" fillColor="#00E5FF" />
+    <fitField id="1" displayInChart="true" sortOrder="1" precision="0"
+        chartTitle="@Strings.FitStrainLabel" dataLabel="@Strings.FitStrainLabel"
+        unitLabel="@Strings.FitPctUnits" fillColor="#FFB830" />
+    <fitField id="2" displayInChart="true" sortOrder="2" precision="0"
+        chartTitle="@Strings.FitHrvLabel" dataLabel="@Strings.FitHrvLabel"
+        unitLabel="@Strings.FitHrvUnits" fillColor="#19F08C" />
+    <fitField id="3" displayInActivitySummary="true" sortOrder="3" precision="0"
+        dataLabel="@Strings.FitDurabilityLabel" unitLabel="@Strings.FitPctUnits" />
+</fitContributions>

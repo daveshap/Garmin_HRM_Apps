@@ -20,6 +20,18 @@ class WalkHikeApp extends Application.AppBase {
         }
     }
 
+    public function onInactive(state as Dictionary?) as Void {
+        if (mWorkout != null) {
+            (mWorkout as WorkoutSession).setAppActive(false);
+        }
+    }
+
+    public function onActive(state as Dictionary?) as Void {
+        if (mWorkout != null) {
+            (mWorkout as WorkoutSession).setAppActive(true);
+        }
+    }
+
     public function getInitialView() as [Views] or [Views, InputDelegates] {
         if (mWorkout == null) {
             mWorkout = new WorkoutSession();

@@ -353,3 +353,40 @@ function testStaminaEngineDfaAlpha1AndFourPageNavigation(logger as Test.Logger) 
     sess.stopAppServices();
     return true;
 }
+
+(:test)
+function testLobbyBackgroundSuspendIdleSleepAndZeroLobbyBacklight(logger as Test.Logger) as Boolean {
+    var sess = new FourByFourSession();
+    sess.startAppServices();
+    var t0 = System.getTimer();
+    sess.notifyUserInteraction(t0);
+
+    // Zero backlight pulses allowed in PHASE_LOBBY
+    var pLobby0 = sess.backlightPulseCountForTest();
+    sess.manageScreenKeepAwake(t0 + 5000, FourByFourSession.DISPLAY_HIGH_POWER, FourByFourSession.DISPLAY_HIGH_POWER);
+    Test.assertEqual(sess.backlightPulseCountForTest(), pLobby0);
+
+    // Backgrounding in PHASE_LOBBY shuts down 100% of GPS, BLE, ANT+, HR & timers
+    sess.setAppActive(false);
+    Test.assertEqual(sess.areRuntimeServicesActive(), false);
+    Test.assertEqual(sess.isGpsHardwareEnabled(), false);
+    Test.assertEqual(sess.hrm.isRadioActive(), false);
+
+    sess.setAppActive(true);
+    Test.assertEqual(sess.areRuntimeServicesActive(), true);
+
+    // 3-minute screen-off Idle Lobby Auto-Sleep shuts down all radios
+    var t1 = System.getTimer();
+    sess.notifyUserInteraction(t1);
+    Test.assertEqual(sess.checkLobbyIdleSleep(t1 + 185000, FourByFourSession.DISPLAY_OFF), true);
+    Test.assertEqual(sess.isLobbySleeping(), true);
+    Test.assertEqual(sess.areRuntimeServicesActive(), false);
+    Test.assertEqual(sess.isGpsHardwareEnabled(), false);
+
+    sess.notifyUserInteraction(t1 + 190000);
+    Test.assertEqual(sess.isLobbySleeping(), false);
+    Test.assertEqual(sess.areRuntimeServicesActive(), true);
+
+    sess.stopAppServices();
+    return true;
+}

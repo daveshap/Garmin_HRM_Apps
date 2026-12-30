@@ -104,7 +104,8 @@ class FourByFourDelegate extends WatchUi.BehaviorDelegate {
             }
             return true;
         }
-        // In PHASE_LOBBY and resolved PHASE_SAVED, return false so physical BACK exits the app cleanly.
+        // In PHASE_LOBBY and resolved PHASE_SAVED, stop hardware and return false so physical BACK exits cleanly.
+        mSession.stopAppServices();
         return false;
     }
 

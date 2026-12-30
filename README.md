@@ -3,7 +3,7 @@
 A single-source-of-truth monorepo of custom **Garmin Forerunner 965 (`454 × 454` AMOLED, Connect IQ 5.2 / SDK 9.2.0)** workout applications designed from first principles around a **hardware-verified external Garmin HRM 600 chest strap**.
 
 <p align="center">
-  <img src="docs/images/suite-overview.png" alt="Garmin HRM-Centric App Suite Overview: Walk & Hike Stamina Gauge, 4x4 & Hill Intervals Stride Cockpit, Breath & IMST 15 Hz RSA Biofeedback, and Mobility 72-Zone 3D ROM Sphere" width="960">
+  <img src="docs/images/suite-overview.png" alt="Garmin HRM-Centric App Suite Overview: Walk & Hike Stamina Gauge, 4x4 & Hill Intervals Stride Cockpit, Cycling Speed/Power & 2-Layer Stamina Cap, Breath & IMST 15 Hz RSA Biofeedback, and Mobility 72-Zone 3D ROM Sphere" width="960">
 </p>
 
 ---
@@ -16,7 +16,7 @@ Every application in this repository assumes the chest strap is primary:
 1. **Verified Pre-Start Lock Gate & Live Strap Annunciator:** Dedicated hardware-verified `[ STRAP ]` / `[ HRM ]` status tiles on every active page, one-tap in-activity reconnection, automatic wrist optical HR (`SENSOR_ONBOARD_HEARTRATE`) suppression with a `3.5s` safety watchdog while the strap is locked, and unmistakable solid-crimson `[ NO HRM ]` master warnings on dropout.
 2. **Real-Time Beat-to-Beat Physiology (Zero Guesswork):** Unlocks live `120s` Peng / Rogers–Gronwald **DFA α1** + native Firstbeat **Respiration Rate (`BR / MIN`)** video-game Stamina gauges, `15 Hz` **Respiratory Sinus Arrhythmia (`RSA`)** harmonic coherence, multi-breath **parasympathetic stretch-release** verification, **15-second sustained ECG HRmax** hill calibration, and **flight-phase running-stride** interval triggers.
 3. **Fighter-Pilot Avionics Glanceability:** Pure `#000000` AMOLED surfaces, strict single-source deduplication (every metric shown once in oversized `RobotoCondensedBold` typography up to `134 px`), single-detent touch + 5-button coexistence, zero automatic `.FIT` lap phone voice callouts, and `0 Hz` post-save hardware shutdown.
-4. **100% Native Garmin Connect `.FIT` Compatibility:** Records genuine native Garmin sport profiles (`SPORT_WALKING`, `SPORT_HIKING`, `SPORT_RUNNING`, `SUB_SPORT_BREATHING`, `SUB_SPORT_FLEXIBILITY_TRAINING`, `SUB_SPORT_YOGA`) so Garmin's firmware Firstbeat engine computes real **VO2 Max, Exercise Load / EPOC, Acute:Chronic Load Ratio, Training Effect, and Recovery Time**.
+4. **100% Native Garmin Connect `.FIT` Compatibility:** Records genuine native Garmin sport profiles (`SPORT_WALKING`, `SPORT_HIKING`, `SPORT_RUNNING`, `SPORT_CYCLING` — Road/Gravel/MTB, `SUB_SPORT_BREATHING`, `SUB_SPORT_FLEXIBILITY_TRAINING`, `SUB_SPORT_YOGA`) so Garmin's firmware Firstbeat engine computes real **VO2 Max, Exercise Load / EPOC, Acute:Chronic Load Ratio, Training Effect, and Recovery Time**.
 
 ---
 
@@ -26,8 +26,8 @@ All applications in this repository share one standardized pair of living specif
 
 | Canonical Standard | Version | Scope |
 | --- | :---: | --- |
-| **[Garmin AMOLED Design, UI & UX Bible](docs/GARMIN_DESIGN_UI_UX_BIBLE.md)** | `1.04` | Avionics single-source deduplication, `454 × 454` circular safe-chord table, hard typography floors (`>= 26 px` Bold outdoor / `>= 23–24 px` Bold gym), `VectorFont` right-alignment workaround, semantic AMOLED & `~60%` AOD color dictionary, canonical Lobby / Cockpit / Stamina / AAR screen archetypes, touch + 5-button rules, and mandatory blind visual audit gate. |
-| **[Garmin Connect IQ & HRM 600 Engineering Bible](docs/GARMIN_ENGINEERING_BIBLE.md)** | `1.04` | Zero-hijack BLE/ANT+ coexistence, wrist OHR suppression + teardown restore, signed 32-bit `System.getTimer()` `24.85`-day wraparound math, anti-harmonic split-beat R-R DSP, closed-form $O(N)$ unboxed `Float32` DFA α1 + Firstbeat respiration Stamina engine, 4-phase relative hill kinematics, 6-subsystem battery architecture, and complete bug post-mortem catalog (`ENG-001` – `ENG-029`). |
+| **[Garmin AMOLED Design, UI & UX Bible](docs/GARMIN_DESIGN_UI_UX_BIBLE.md)** | `1.05` | Avionics single-source deduplication, `454 × 454` circular safe-chord table, hard typography floors (`>= 26 px` Bold outdoor / `>= 23–24 px` Bold gym), `VectorFont` right-alignment workaround, semantic AMOLED & `~60%` AOD color dictionary, canonical Lobby / Cockpit / 2-Layer Stamina / AAR screen archetypes, touch + 5-button rules, and mandatory blind visual audit gate. |
+| **[Garmin Connect IQ & HRM 600 Engineering Bible](docs/GARMIN_ENGINEERING_BIBLE.md)** | `1.05` | Zero-hijack BLE/ANT+ coexistence, wrist OHR suppression + teardown restore, signed 32-bit `System.getTimer()` `24.85`-day wraparound math, anti-harmonic split-beat R-R DSP, closed-form $O(N)$ unboxed `Float32` DFA α1 + Firstbeat respiration Stamina engine, Martin (1998) gravity-gated cycling virtual power & durability ceiling, 4-phase relative hill kinematics, 6-subsystem battery architecture, and complete bug post-mortem catalog (`ENG-001` – `ENG-030`). |
 
 ---
 
@@ -60,7 +60,18 @@ Dedicated `SPORT_RUNNING` interval and hill-training cockpit gated on both **HRM
 
 ---
 
-### 3. [`Garmin_HRM_Breathing_Biofeedback/`](Garmin_HRM_Breathing_Biofeedback/) — Breath & IMST Biofeedback HRM
+### 3. [`Garmin_HRM_Cycling/`](Garmin_HRM_Cycling/) — Road, Gravel & MTB Cycling HRM
+Streamlined `5`-page **Cycling** cockpit (`SUB_SPORT_ROAD` / `SUB_SPORT_GRAVEL_CYCLING` / `SUB_SPORT_MOUNTAIN`) using FR965 **Biking HR zones (`HR_ZONE_SPORT_BIKING`)**, a crisp Speed + equator **Current Power (`W`)** + Distance/Time dashboard, **Martin (1998) Virtual Power** with `15s` barometric grade, local barometric air density $\rho$, and sheltered `Toybox.Weather` wind projection (auto-upgrading seamlessly to any paired ANT+/BLE power meter or cadence sensor), a **Unified 2-Layer Video-Game Stamina Bar** whose right-end **Durability Max-Tank Cap** locks in strictly on **Gravity Fraction ≥ 65%** climbs (`W/BPM` + `W/BR` decoupling), and a **Climb, Power & Strain** terrain correlation screen.
+
+<p align="center">
+  <a href="Garmin_HRM_Cycling/">
+    <img src="Garmin_HRM_Cycling/docs/images/screens-preview.png" alt="Cycling HRM FR965 Screens: Road/Gravel/MTB Lobby, HR & Trend, Speed & Current Power, Biking Zone Minutes, 2-Layer Stamina + Durability Cap Bar, Climb/Power/Strain Chart, and Post-Activity Summary" width="940">
+  </a>
+</p>
+
+---
+
+### 4. [`Garmin_HRM_Breathing_Biofeedback/`](Garmin_HRM_Breathing_Biofeedback/) — Breath & IMST Biofeedback HRM
 Strict chest-strap **1-ms ECG R-R HRV & Respiratory Sinus Arrhythmia (`RSA`) Biofeedback** app logging natively as Garmin **Breathwork** (`SPORT_TRAINING` + `SUB_SPORT_BREATHING`) with silky `15 Hz` (`66 ms`) concentric diaphragm pacer rings, live `29s` **Breath Guide vs. Beat-by-Beat ECG HR** dual-wave oscilloscope, phase-invariant harmonic **Coherence (`0–100%`)**, five clinical protocols (**Resonance**, **Box Breath**, **Downshift**, **`10:00` 5-Stage Personal Resonance Finder** at `120s`/stage, and **CU Boulder `5 × 6` IMST 30** with `2.5s` exhale and inside-ring `6 LEFT → LAST! → SET DONE` countdown).
 
 <p align="center">
@@ -71,7 +82,7 @@ Strict chest-strap **1-ms ECG R-R HRV & Respiratory Sinus Arrhythmia (`RSA`) Bio
 
 ---
 
-### 4. [`Garmin_HRM_Mobility/`](Garmin_HRM_Mobility/) — 3D Posture Sphere & Autonomic Mobility HRM
+### 5. [`Garmin_HRM_Mobility/`](Garmin_HRM_Mobility/) — 3D Posture Sphere & Autonomic Mobility HRM
 Rep-agnostic **3D Range-of-Motion, Spatial Entropy, Articular Fluidity & Autonomic Stretch-Release** app (`SUB_SPORT_FLEXIBILITY_TRAINING` / `SUB_SPORT_YOGA`) combining FR965's gym-steel-proof **6-axis Gyro + Gravity IMU** (`72`-zone equal-area geodesic ROM sphere, Shannon spatial entropy, orthonormal `ELEV / TWIST / TRANS` rotational planes, log-dimensionless-jerk fluidity, and `2.5–12.5 Hz` postural tremor) with **HRM 600 beat-to-beat R-R intervals** to detect genuine multi-breath parasympathetic release (**`RELEASING`**) during hands-free auto-timed holds.
 
 <p align="center">
@@ -96,13 +107,14 @@ Out of the box, the HRM 600 defaults to encrypted **Secure Mode** (**2 green LED
 ```text
 Garmin_HRM_Apps/
 ├── docs/
-│   ├── GARMIN_DESIGN_UI_UX_BIBLE.md      # Canonical Design, UI & UX Bible (v1.04)
-│   ├── GARMIN_ENGINEERING_BIBLE.md       # Canonical Engineering & Post-Mortem Bible (v1.04)
+│   ├── GARMIN_DESIGN_UI_UX_BIBLE.md      # Canonical Design, UI & UX Bible (v1.05)
+│   ├── GARMIN_ENGINEERING_BIBLE.md       # Canonical Engineering & Post-Mortem Bible (v1.05)
 │   └── images/suite-overview.png
 ├── tools/
 │   └── check_all.js                      # Suite-wide static, binary & single-Bible audit
 ├── Garmin_HRM_Walk_Hike/                 # Walk & Hike HRM (+ changelog/ & docs/images/)
 ├── Garmin_HRM_4x4/                       # Norwegian 4x4, Hill Max HR & Hill Intervals HRM
+├── Garmin_HRM_Cycling/                   # Road / Gravel / MTB Cycling HRM (+ Virtual Power & 2-Layer Cap)
 ├── Garmin_HRM_Breathing_Biofeedback/     # Breath & IMST Biofeedback HRM
 └── Garmin_HRM_Mobility/                  # 3D Posture Sphere & Autonomic Mobility HRM
 ```

@@ -36,6 +36,7 @@ class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
             pushPauseMenu();
             return true;
         }
+        mSession.stopAppServices();
         return false; // Allow clean app exit from Lobby or Saved Summary
     }
 
@@ -130,7 +131,12 @@ class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
                 return true;
             }
             if (ph == BiofeedbackSession.PHASE_SAVED) {
-                mSession.returnToLobby();
+                if (mSession.summaryPage() == BiofeedbackSession.SUMMARY_DONE) {
+                    mSession.returnToLobby();
+                } else {
+                    mSession.nextSummaryPage();
+                    mSession.hrm.feedbackTick();
+                }
                 return true;
             }
         }

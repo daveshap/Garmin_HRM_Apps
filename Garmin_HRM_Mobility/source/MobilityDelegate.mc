@@ -35,6 +35,7 @@ class MobilityDelegate extends WatchUi.BehaviorDelegate {
             pushPauseMenu();
             return true;
         }
+        mSession.stopAppServices();
         return false;
     }
 
@@ -128,7 +129,12 @@ class MobilityDelegate extends WatchUi.BehaviorDelegate {
                 return true;
             }
             if (ph == MobilitySession.PHASE_SAVED) {
-                mSession.returnToLobby();
+                if (mSession.summaryPage() == MobilitySession.SUMMARY_DONE) {
+                    mSession.returnToLobby();
+                } else {
+                    mSession.nextSummaryPage();
+                    mSession.hrm.feedbackTick();
+                }
                 return true;
             }
         }

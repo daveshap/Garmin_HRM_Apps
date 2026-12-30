@@ -1,13 +1,14 @@
 # Garmin Connect IQ & HRM 600 Engineering Bible (Invariants & Post-Mortem Catalog)
 
-- **Version:** `1.04`
-- **Effective Date:** `2026-12-27`
+- **Version:** `1.06`
+- **Effective Date:** `2026-12-30`
 - **Target Hardware & SDK:** Garmin Forerunner 965 (`fr965`, CIQ 5.2 / SDK 9.2.0, Compiler2 `-O 2p -w`) + Garmin HRM 600 (BLE `0x180D` / Garmin `0x0087` Open Mode + ANT+)
 - **Monorepo Single Source of Truth (`C:\Garmin_HRM_Apps`):**
   1. `Garmin_HRM_Walk_Hike/` (Walk & Hike HRM)
   2. `Garmin_HRM_Breathing_Biofeedback/` (HRV / RSA & IMST Biofeedback HRM)
   3. `Garmin_HRM_Mobility/` (3D Posture Sphere & Autonomic Mobility HRM)
   4. `Garmin_HRM_4x4/` (Norwegian 4x4, Hill Max HR Calibration & Hill Intervals HRM)
+  5. `Garmin_HRM_Cycling/` (Road, Gravel & MTB Cycling HRM with Virtual Power & 2-Layer Stamina Cap)
   *(Companion watch-face repository: `C:\SkyRingGarmin`)*
 - **Canonical Sync Rule:** `C:\Garmin_HRM_Apps\docs\GARMIN_ENGINEERING_BIBLE.md` and `C:\Garmin_HRM_Apps\docs\GARMIN_DESIGN_UI_UX_BIBLE.md` are the single canonical Bible pair for the entire HRM-centric app suite (enforced by `node tools/check_all.js` with zero duplicate per-app copies). Every field bug, hardware quirk, DSP edge case, or power drain discovered anywhere in the suite MUST be cataloged here and enforced in automated `tools/check_*.js` and `(:test)` suites so the same bug is never repeated.
 
@@ -22,11 +23,11 @@
 5. **`.equals()` String Comparisons Only:** Never write `str == "literal"` or `str != "literal"` in Monkey C (`==` tests object identity, not character equality).
 6. **Zero Guesswork Physiology & Zero Auto-Laps:** Never fabricate Firstbeat Exercise Load, EPOC, or Acute:Chronic Ratio in Monkey C, and never call `Session.addLap()` automatically during interval/hill transitions (triggers loud Garmin Connect Mobile phone voice callouts).
 7. **True `0 Hz` Post-Save Shutdown & Display-Mode Power Scaling:** Shut down UI timers, BLE scan, `Sensor`, `registerSensorDataListener`, and `Position.LOCATION_DISABLE` immediately upon entering `PHASE_SAVED`; draw `0 Hz` in `DISPLAY_MODE_OFF` and `0.2 Hz` in `DISPLAY_MODE_LOW_POWER`.
-8. **Fresh Dual `.prg` Sync:** Compile with `-r -O 2p -w` (`0` warnings), copy `bin/<App>.prg` to `source/<App>.prg` with verified SHA-256 parity, and always terminate `simulator.exe` in a `finally` block after unit tests.
+8. **Single Canonical `bin/<App>.prg` Binary:** Compile with `-r -O 2p -w` (`0` warnings) strictly to `bin/<App>.prg` (never leave duplicate `.prg` copies inside `source/`), and always terminate `simulator.exe` in a `finally` block after unit tests.
 
 ---
 
-## 2. Complete Post-Mortem Bug Catalog (`ENG-001` – `ENG-028`)
+## 2. Complete Post-Mortem Bug Catalog (`ENG-001` – `ENG-031`)
 
 Every bug below occurred during real development, 10-agent adversarial audits, or outdoor FR965 + HRM 600 field testing across our 5 apps.
 
@@ -258,3 +259,27 @@ Every bug below occurred during real development, 10-agent adversarial audits, o
   1. **Closed-Form $O(N)$ Odd-Reflected Prefix-Sum Detrender (`DFA_RING_CAP = 180`):** Build one cumulative sum `rawP[0..N]` of `rr[i] - rr[0]` and evaluate every `33-beat` (`W = 16`) odd-reflected local baseline via `1` closed-form subtraction (`0.000` slope shift across steep exponential hill ramps, zero inner method calls, `< 15%` of Connect IQ's strict `Timer` callback bytecode watchdog!).
   2. **100% Unboxed `Float` (`float32`) Prefix Sums in `10 ms` Units (`5s` Step, Zero Heap Alloc):** Scaling integrated $y(k)$ in `10 ms` units (`* 0.01f`) bounds `P2[180]` inside exact `float32` significand precision while running entirely in unboxed 32-bit `Float` across 5 geometric Peng scales `[4, 6, 8, 12, 16]` with precomputed `ln(n)`.
   3. **Artifact & Strap Quality Gates:** Quarantine wrist OHR (`!strapConnected -> null`), track an `80`-beat attempt quality ring (`> 10%` rejected ectopic beats -> `STAM_NOISY` / `SIGNAL NOISY`), and fuse autonomic load $L_{\alpha}(\alpha_1)$ with `15s`-smoothed unmodified native Firstbeat `ActivityMonitor.Info.respirationRate` $L_{fR}(f_R)$ into real-time `STRAIN` (`0..100%`) and `STAMINA` (`100..0%`).
+
+#### `ENG-030` — Cycling Virtual Power Flat-Wind Contamination, Circular Ring-Head Reset & Wrist-vs-Track Heading
+- **Hazards Identified & Prevented (`Garmin_HRM_Cycling`):**
+  1. **Unseen Headwind / Drafting Poisoning Fatigue Math:** Because aerodynamic power scales with $(v + v_{\text{wind}})^2 \cdot v$, uncompensated flat-road virtual power can err by `±50–100%` in wind/drafting—falsely triggering "bonk/drift" if fed into `W/BPM` durability ratios.
+  2. **Wrist Compass vs. Bike Travel Direction:** On a wrist-worn watch gripping bike handlebars, `Activity.Info.currentHeading` (magnetic compass) can point 45–90° off travel direction; meteorological wind projection requires GPS travel direction (`Activity.Info.track` / moving `Position.Info.heading`) and `UserProfile.Profile.weight` in **grams** (`/ 1000.0f`), not kg.
+  3. **Circular Smoothing Ring-Head Desync on Coast:** Zeroing `mPwrCount = 0` on coasting without also zeroing `mPwrHead = 0` caused the first post-coast sample (e.g., real power meter `245 W`) to write to slot `1` while the averaging loop read stale slot `0`.
+- **Permanent Fix (`CyclingPowerEngine.mc`):**
+  1. **Gravity-Fraction `>= 65%` Durability Gate:** Display flat/rolling virtual power honestly as `EST ~W` (with `Toybox.Weather` sheltered wind & barometric air density $\rho$), while strictly gating Layer-2 Durability Max-Tank Ceiling checkpoints (`>= 30s` `W/BPM` + `W/BR`) on **`gravFrac >= 0.65f` & `grade >= 4.0%` sustained `>= 5s`** (or real hardware `Activity.Info.currentPower`).
+  2. **Paired `resetPowerSmooth()`:** Always reset both `mPwrHead = 0` and `mPwrCount = 0` on coast clamps, pauses, and power-source transitions; project meteorological wind-FROM vectors strictly onto `Activity.Info.track`; and guard `Toybox.Weather` caches against `> 2h` staleness.
+
+#### `ENG-031` — ~30% Overnight Battery Drain: Post-Save `[ DONE ]` Lobby Re-Ignition, Background Multitasking Leaks, Granular `Sensor` Teardown & `DISPLAY_OFF` Auto-Wake Loops
+- **Field Symptom:** ~30% overnight battery drain (~3.8–4.3%/hr across 7–8 hours of sleep vs normal FR965 ~0.15–0.3%/hr).
+- **Five Interlocking Root Causes Uncovered Across the Suite:**
+  1. **Post-Workout `[ DONE ]` / `BACK` / `START` Silently Re-Ignited All Radios (`Walk_Hike`, `Cycling`, `Biofeedback`, `Mobility`):** On `PHASE_SAVED` After-Action Reports, tapping **`[ DONE ]`** (or pressing physical **`BACK`** or **`START`** in `Walk_Hike` and `Cycling`) called `returnToLobby()` -> `startAppServices()` instead of exiting the app—immediately re-enabling Dual-Band SatIQ GPS (`Position.LOCATION_CONTINUOUS`), BLE passive scan pulses, `AntPlus.RunningDynamics`, continuous high-power `Sensor.SENSOR_HEARTRATE`, and a `1 Hz` `Timer.Timer` while the user lowered their wrist thinking the app had closed.
+  2. **Missing / Incomplete CIQ 5.2 `onInactive()` Hardware Suspension & Zero Idle-Lobby Timeout:** Leaving an app in `PHASE_LOBBY` via an FR965 Watch-Face hotkey / Sleep Mode (`AppBase.onInactive()` without `onStop()`) or forgetting an unstarted Lobby left GPS, BLE scanning, ANT+, HR sensors, and `1 Hz` timers running indefinitely (`Walk_Hike`, `Biofeedback`, and `Mobility` lacked `onInactive()` completely; `4x4` and `Cycling` kept GPS/timers/sensors alive in `PHASE_LOBBY`).
+  3. **Granular `Sensor.enableSensorType(SENSOR_HEARTRATE)` Teardown Trap & Missing OHR Restore:** `BiofeedbackSession` and `MobilitySession` never re-enabled `SENSOR_ONBOARD_HEARTRATE` on teardown after suppressing it during strap lock, while `Walk_Hike`, `4x4`, and `Cycling` called `Sensor.enableSensorType(Sensor.SENSOR_HEARTRATE)` *during teardown* without calling `Sensor.disableSensorType(Sensor.SENSOR_HEARTRATE)` (capable of leaving System 7/8's granular workout-HR channel active after `setEnabledSensors([])`).
+  4. **`Biofeedback` & `Mobility` Infinite `DISPLAY_OFF` `Attention.backlight(true)` Auto-Wake Loop:** `manageScreenKeepAwake()` ran in `PHASE_LOBBY` as well as `PHASE_ACTIVE` and called `Attention.backlight(true)` 5 seconds after entering `DISPLAY_OFF`—creating an unbounded `48s ON / 5s OFF` AMOLED + `15 Hz` timer auto-wake loop if an open-ended session was left active.
+  5. **Flag-Gated `stopBleScan()` on Teardown:** `teardownBle()` delegated to `stopBleScan()`, which skipped `BluetoothLowEnergy.setScanState(SCAN_STATE_OFF)` if `mBleScanning` or `mBleReady` ever desynced.
+- **Permanent Five-Layer Fix Across All 5 HRM Apps:**
+  1. **Clean Exit on `[ DONE ]` & `BACK` in `PHASE_SAVED`:** Physical `BACK` (`return false` after `stopAppServices()`) and `[ DONE ]` (`exitSavedApp()` -> `stopAppServices()` + `System.exit()`) terminate the app cleanly with **0 radios running**.
+  2. **Mandatory `onInactive()` / `onActive()` + 3-Minute Idle-Lobby Auto-Sleep (`LOBBY_IDLE_SLEEP_MS = 180000`):** Every app implements `AppBase.onInactive()` / `onActive()`. Backgrounding in `PHASE_LOBBY` / `PHASE_SAVED` or idling `>= 3 min` screen-off (`>= 5 min` awake) in `PHASE_LOBBY` executes `shutdownRuntimeHardware()` (`0 Hz`, GPS OFF, BLE OFF, ANT+ OFF, Sensors OFF); any user tap/button/foreground resume wakes Lobby services cleanly.
+  3. **Canonical Sensor Teardown Order:** `Sensor.enableSensorEvents(null)` -> `Sensor.enableSensorType(SENSOR_ONBOARD_HEARTRATE)` -> `Sensor.disableSensorType(SENSOR_HEARTRATE)` (plus bike sensors in Cycling) -> `Sensor.setEnabledSensors([])`.
+  4. **Unconditional `SCAN_STATE_OFF` & `ENG-007` State Reset:** `teardownBle()` unconditionally calls `BluetoothLowEnergy.setScanState(SCAN_STATE_OFF)` and `stopListening()` clears `mPendingNativeReenable = false` + connection state across all 5 apps.
+  5. **Strict `PHASE_ACTIVE`-Only, Zero-`DISPLAY_OFF` Backlight Hold:** `manageScreenKeepAwake` never runs in `PHASE_LOBBY`, never wakes `DISPLAY_OFF`, and caps AOD hands-free re-wakes in `Biofeedback` / `Mobility` at `MAX_HANDSFREE_AWAKE_MS = 900000` (`15 min`).

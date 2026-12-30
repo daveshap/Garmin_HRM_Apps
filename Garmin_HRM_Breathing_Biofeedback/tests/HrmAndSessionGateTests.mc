@@ -171,6 +171,34 @@ function keepAwakeScreenHoldCapsUnder48sEntersRestAndResetsCleanly(logger as Tes
     Test.assertEqual(sess.isKeepAwakeCoolingDown(), false);
     Test.assert(sess.backlightPulseCountForTest() > coolPulses);
 
+    // Arm-down / Sleep-Mode DISPLAY_OFF MUST NEVER auto-wake via Attention.backlight(true)!
+    sess.manageScreenKeepAwake(tStart + 110000, BiofeedbackSession.DISPLAY_HIGH_POWER, BiofeedbackSession.DISPLAY_HIGH_POWER);
+    var offBase = sess.backlightPulseCountForTest();
+    sess.manageScreenKeepAwake(tStart + 112000, BiofeedbackSession.DISPLAY_OFF, BiofeedbackSession.DISPLAY_HIGH_POWER);
+    sess.manageScreenKeepAwake(tStart + 120000, BiofeedbackSession.DISPLAY_OFF, BiofeedbackSession.DISPLAY_OFF);
+    Test.assertEqual(sess.backlightPulseCountForTest(), offBase);
+
     sess.stopAppServices();
+
+    // Lobby backgrounding + 3-minute Idle Lobby Auto-Sleep + zero Lobby backlight pulses
+    var lobbySess = new BiofeedbackSession();
+    lobbySess.startAppServices();
+    var tl = System.getTimer();
+    var lp0 = lobbySess.backlightPulseCountForTest();
+    lobbySess.manageScreenKeepAwake(tl + 4000, BiofeedbackSession.DISPLAY_HIGH_POWER, BiofeedbackSession.DISPLAY_HIGH_POWER);
+    Test.assertEqual(lobbySess.backlightPulseCountForTest(), lp0);
+
+    lobbySess.setAppActive(false);
+    Test.assertEqual(lobbySess.areRuntimeServicesActive(), false);
+    Test.assertEqual(lobbySess.hrm.isRadioActive(), false);
+
+    lobbySess.setAppActive(true);
+    var tl2 = System.getTimer();
+    lobbySess.notifyUserInteraction(tl2);
+    Test.assertEqual(lobbySess.checkLobbyIdleSleep(tl2 + 185000, BiofeedbackSession.DISPLAY_OFF), true);
+    Test.assertEqual(lobbySess.isLobbySleeping(), true);
+    Test.assertEqual(lobbySess.areRuntimeServicesActive(), false);
+
+    lobbySess.stopAppServices();
     return true;
 }

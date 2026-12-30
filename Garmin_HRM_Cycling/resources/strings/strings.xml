@@ -1,0 +1,18 @@
+<strings>
+    <string id="AppName">Cycling HRM</string>
+    <string id="MenuResume">Resume</string>
+    <string id="MenuSave">Save Ride</string>
+    <string id="MenuReconnect">Reconnect HRM Now</string>
+    <string id="MenuDiscard">Discard Ride</string>
+    <string id="MenuBikeWeight">Bike + Gear Weight</string>
+    <string id="MenuScreenHold">Screen Hold</string>
+    <string id="MenuClearStrap">Forget Saved Strap</string>
+    <string id="ConfirmDiscard">Discard this ride?</string>
+    <string id="FitClimbPowerLabel">Climb Power</string>
+    <string id="FitPowerUnits">W</string>
+    <string id="FitStrainLabel">Cardio Strain</string>
+    <string id="FitPctUnits">%</string>
+    <string id="FitHrvLabel">HRV rMSSD</string>
+    <string id="FitHrvUnits">ms</string>
+    <string id="FitDurabilityLabel">Ride Durability</string>
+</strings>

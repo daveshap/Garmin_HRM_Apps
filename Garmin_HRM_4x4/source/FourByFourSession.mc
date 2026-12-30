@@ -225,14 +225,57 @@ class FourByFourSession {
         return 185;
     }
 
+    private var mLobbySleeping as Boolean = false;
+    private var mLastUserInteractAtMs as Number? = null;
+    public static const LOBBY_IDLE_SLEEP_MS = 180000;
+    public static const LOBBY_IDLE_AWAKE_SLEEP_MS = 300000;
+
     public function setAppActive(active as Boolean) as Void {
         mAppActive = active;
-        if (active && mServicesRunning) {
-            var nowMs = System.getTimer();
+        if (!active) {
+            if (mPhase == PHASE_LOBBY || mPhase == PHASE_SAVED) {
+                shutdownRuntimeHardware();
+            } else {
+                unregisterBeatIntervalListener();
+                hrm.suspendPassiveRadios();
+            }
+            return;
+        }
+        var nowMs = System.getTimer();
+        mLastUserInteractAtMs = nowMs;
+        if (mPhase == PHASE_LOBBY) {
+            mLobbySleeping = false;
+            if (!mServicesRunning) {
+                startAppServices();
+            }
+        } else if (mServicesRunning) {
             syncOnboardOpticalHrState(nowMs);
             syncBeatIntervalListener();
-            WatchUi.requestUpdate();
         }
+        WatchUi.requestUpdate();
+    }
+
+    public function isLobbySleeping() as Boolean {
+        return mLobbySleeping;
+    }
+
+    public function checkLobbyIdleSleep(nowMs as Number, dispMode as Number) as Boolean {
+        if (mPhase != PHASE_LOBBY || !mServicesRunning) {
+            return false;
+        }
+        if (mLastUserInteractAtMs == null) {
+            mLastUserInteractAtMs = nowMs;
+            return false;
+        }
+        var idleMs = Fmt.elapsedMs(nowMs, mLastUserInteractAtMs as Number);
+        var limitMs = (dispMode == DISPLAY_HIGH_POWER) ? LOBBY_IDLE_AWAKE_SLEEP_MS : LOBBY_IDLE_SLEEP_MS;
+        if (idleMs >= limitMs) {
+            mLobbySleeping = true;
+            shutdownRuntimeHardware();
+            WatchUi.requestUpdate();
+            return true;
+        }
+        return false;
     }
 
     public static function currentSystemDisplayMode() as Number {
@@ -274,6 +317,7 @@ class FourByFourSession {
         if (mPhase == PHASE_SAVED) {
             return;
         }
+        mLobbySleeping = false;
         mServicesRunning = true;
         enableHeartRateSensor();
         enableSatIqGps();
@@ -281,6 +325,7 @@ class FourByFourSession {
         hrm.startListening();
         var nowMs = System.getTimer();
         mHrJumpGraceUntilMs = nowMs + 5000;
+        mLastUserInteractAtMs = nowMs;
         syncOnboardOpticalHrState(nowMs);
         syncBeatIntervalListener();
         if (!mUiTimerRunning) {
@@ -414,18 +459,22 @@ class FourByFourSession {
     }
 
     private function disableHeartRateSensor() as Void {
-        if (!mHrSensorEnabled) {
-            mSystemHr = null;
-            mLastSystemHrMs = null;
-            return;
-        }
-        // Restore onboard OHR before clearing sensors so back-to-back sessions never stay blind!
-        if (mOnboardHrSuppressed) {
-            restoreOnboardOpticalHr();
-        }
         try {
             Sensor.enableSensorEvents(null);
         } catch (e) {
+        }
+        // Restore onboard OHR and release granular SENSOR_HEARTRATE workout mode cleanly on teardown!
+        if ((Sensor has :enableSensorType) && (Sensor has :SENSOR_ONBOARD_HEARTRATE)) {
+            try {
+                Sensor.enableSensorType(Sensor.SENSOR_ONBOARD_HEARTRATE);
+            } catch (eOhr) {
+            }
+        }
+        if (Sensor has :disableSensorType) {
+            try {
+                Sensor.disableSensorType(Sensor.SENSOR_HEARTRATE);
+            } catch (eDis) {
+            }
         }
         try {
             Sensor.setEnabledSensors([] as Array<Sensor.SensorType>);
@@ -616,7 +665,15 @@ class FourByFourSession {
     }
 
     public function notifyUserInteraction(nowMs as Number) as Void {
-        if (!mAppActive || !mKeepAwakeEnabled || mPhase == PHASE_SAVED || mPhase == PHASE_PAUSED) {
+        mLastUserInteractAtMs = nowMs;
+        if (mPhase == PHASE_LOBBY && mLobbySleeping) {
+            mLobbySleeping = false;
+            if (mAppActive && !mServicesRunning) {
+                startAppServices();
+            }
+            WatchUi.requestUpdate();
+        }
+        if (!mAppActive || !mKeepAwakeEnabled || mPhase != PHASE_ACTIVE) {
             return;
         }
         if (mKeepAwakeCoolingDown) {
@@ -639,7 +696,7 @@ class FourByFourSession {
     }
 
     public function manageScreenKeepAwake(nowMs as Number, dispMode as Number, prevDispMode as Number) as Void {
-        if (!mAppActive || !mKeepAwakeEnabled || (mPhase != PHASE_ACTIVE && mPhase != PHASE_LOBBY)) {
+        if (!mAppActive || !mKeepAwakeEnabled || mPhase != PHASE_ACTIVE) {
             return;
         }
         // Wrist-raise wake cleanly resets cooldown once display rested >= 2.0s in EITHER LOW_POWER or DISPLAY_OFF
@@ -815,6 +872,15 @@ class FourByFourSession {
 
         var dispMode = currentSystemDisplayMode();
         var prevDispMode = mLastDisplayMode;
+        if (mPhase == PHASE_LOBBY) {
+            if (prevDispMode != DISPLAY_HIGH_POWER && dispMode == DISPLAY_HIGH_POWER) {
+                mLastUserInteractAtMs = nowMs;
+            }
+            if (checkLobbyIdleSleep(nowMs, dispMode)) {
+                mLastDisplayMode = dispMode;
+                return;
+            }
+        }
         manageScreenKeepAwake(nowMs, dispMode, prevDispMode);
         mLastDisplayMode = dispMode;
 

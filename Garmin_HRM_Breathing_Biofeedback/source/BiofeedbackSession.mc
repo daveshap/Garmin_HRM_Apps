@@ -100,6 +100,13 @@ class BiofeedbackSession {
 
     private var mLastDisplayMode as Number = DISPLAY_HIGH_POWER;
     private var mLastHrmState as Number = HrmManager.STATE_SEARCHING;
+    private var mAppActive as Boolean = true;
+    private var mLobbySleeping as Boolean = false;
+    private var mLastUserInteractAtMs as Number? = null;
+
+    public static const LOBBY_IDLE_SLEEP_MS = 180000;
+    public static const LOBBY_IDLE_AWAKE_SLEEP_MS = 300000;
+    public static const MAX_HANDSFREE_AWAKE_MS = 900000;
 
     // Managed burn-in-safe AMOLED screen hold state (nullable 32-bit wraparound-safe timestamps)
     private var mKeepAwakeWindowStartMs as Number? = null;
@@ -232,15 +239,66 @@ class BiofeedbackSession {
         return true;
     }
 
+    public function setAppActive(active as Boolean) as Void {
+        mAppActive = active;
+        if (!active) {
+            if (mPhase == PHASE_LOBBY || mPhase == PHASE_SAVED) {
+                shutdownRuntimeHardware();
+            } else {
+                unregisterBeatIntervalListener();
+                hrm.suspendPassiveRadios();
+            }
+            return;
+        }
+        var nowMs = System.getTimer();
+        mLastUserInteractAtMs = nowMs;
+        if (mPhase == PHASE_LOBBY) {
+            mLobbySleeping = false;
+            if (!mServicesRunning) {
+                startAppServices();
+            }
+        } else if (mServicesRunning) {
+            syncOnboardOpticalHrState(nowMs);
+            syncBeatIntervalListener();
+            syncTimerCadence();
+        }
+        WatchUi.requestUpdate();
+    }
+
+    public function isLobbySleeping() as Boolean {
+        return mLobbySleeping;
+    }
+
+    public function checkLobbyIdleSleep(nowMs as Number, dispMode as Number) as Boolean {
+        if (mPhase != PHASE_LOBBY || !mServicesRunning) {
+            return false;
+        }
+        if (mLastUserInteractAtMs == null) {
+            mLastUserInteractAtMs = nowMs;
+            return false;
+        }
+        var idleMs = Fmt.elapsedMs(nowMs, mLastUserInteractAtMs as Number);
+        var limitMs = (dispMode == DISPLAY_HIGH_POWER) ? LOBBY_IDLE_AWAKE_SLEEP_MS : LOBBY_IDLE_SLEEP_MS;
+        if (idleMs >= limitMs) {
+            mLobbySleeping = true;
+            shutdownRuntimeHardware();
+            WatchUi.requestUpdate();
+            return true;
+        }
+        return false;
+    }
+
     public function startAppServices() as Void {
         if (mPhase == PHASE_SAVED) {
             return;
         }
+        mLobbySleeping = false;
         mServicesRunning = true;
         enableHeartRateSensor();
         hrm.setSessionPaused(mPhase == PHASE_PAUSED);
         hrm.startListening();
         var nowMs = System.getTimer();
+        mLastUserInteractAtMs = nowMs;
         syncOnboardOpticalHrState(nowMs);
         syncBeatIntervalListener();
         syncTimerCadence();
@@ -348,7 +406,15 @@ class BiofeedbackSession {
     // ceiling), briefly resting 5s in live 1 Hz AOD to reset hardware burn-in protection, and latching a full
     // 48s bright window whenever the user wakes the display via wrist tilt, tap, swipe, or button press.
     public function notifyUserInteraction(nowMs as Number) as Void {
-        if (!mKeepAwakeEnabled || mPhase == PHASE_SAVED || mPhase == PHASE_PAUSED) {
+        mLastUserInteractAtMs = nowMs;
+        if (mPhase == PHASE_LOBBY && mLobbySleeping) {
+            mLobbySleeping = false;
+            if (mAppActive && !mServicesRunning) {
+                startAppServices();
+            }
+            WatchUi.requestUpdate();
+        }
+        if (!mAppActive || !mKeepAwakeEnabled || mPhase != PHASE_ACTIVE) {
             return;
         }
         if (mKeepAwakeCoolingDown) {
@@ -371,12 +437,13 @@ class BiofeedbackSession {
     }
 
     public function manageScreenKeepAwake(nowMs as Number, dispMode as Number, prevDispMode as Number) as Void {
-        if (!mKeepAwakeEnabled || (mPhase != PHASE_ACTIVE && mPhase != PHASE_LOBBY)) {
+        if (!mAppActive || !mKeepAwakeEnabled || mPhase != PHASE_ACTIVE) {
             return;
         }
 
         // Latch a fresh 48s bright monitoring window when a wrist gesture wakes the watch from low-power/off
         if (prevDispMode != DISPLAY_HIGH_POWER && dispMode == DISPLAY_HIGH_POWER) {
+            mLastUserInteractAtMs = nowMs;
             if (!mKeepAwakeCoolingDown || (mKeepAwakeRestStartMs != null && Fmt.elapsedMs(nowMs, mKeepAwakeRestStartMs) >= 2000)) {
                 mKeepAwakeCoolingDown = false;
                 mKeepAwakeRestStartMs = null;
@@ -386,16 +453,30 @@ class BiofeedbackSession {
             }
         }
 
+        // ENG-022 / ENG-031: NEVER auto-wake an arm-down / Sleep-Mode DISPLAY_OFF watch!
+        if (dispMode == DISPLAY_OFF) {
+            if (mKeepAwakeCoolingDown && mKeepAwakeRestStartMs == null) {
+                mKeepAwakeRestStartMs = nowMs;
+            }
+            mKeepAwakeWindowStartMs = null;
+            return;
+        }
+
         if (mKeepAwakeCoolingDown) {
             if (dispMode != DISPLAY_HIGH_POWER) {
                 if (mKeepAwakeRestStartMs == null) {
                     mKeepAwakeRestStartMs = nowMs;
-                } else if (mPhase == PHASE_ACTIVE && Fmt.elapsedMs(nowMs, mKeepAwakeRestStartMs) >= KEEP_AWAKE_REST_RESET_MS) {
-                    // 5s burn-in reset completed -> automatically wake back to 15 Hz high-power monitoring
-                    mKeepAwakeCoolingDown = false;
-                    mKeepAwakeRestStartMs = null;
-                    mKeepAwakeWindowStartMs = nowMs;
-                    pulseBacklightSafe(nowMs);
+                } else if (Fmt.elapsedMs(nowMs, mKeepAwakeRestStartMs) >= KEEP_AWAKE_REST_RESET_MS) {
+                    // Bound unprompted AOD auto-rewakes to 15 min from last user interaction so an open-ended
+                    // session left unattended can NEVER loop Attention.backlight(true) overnight!
+                    var withinHandsfreeCap = (mLastUserInteractAtMs == null)
+                        || (Fmt.elapsedMs(nowMs, mLastUserInteractAtMs as Number) <= MAX_HANDSFREE_AWAKE_MS);
+                    if (withinHandsfreeCap) {
+                        mKeepAwakeCoolingDown = false;
+                        mKeepAwakeRestStartMs = null;
+                        mKeepAwakeWindowStartMs = nowMs;
+                        pulseBacklightSafe(nowMs);
+                    }
                 }
             }
             return;
@@ -434,6 +515,18 @@ class BiofeedbackSession {
         try {
             Sensor.enableSensorEvents(null);
         } catch (e) {
+        }
+        if ((Sensor has :enableSensorType) && (Sensor has :SENSOR_ONBOARD_HEARTRATE)) {
+            try {
+                Sensor.enableSensorType(Sensor.SENSOR_ONBOARD_HEARTRATE);
+            } catch (eOhr) {
+            }
+        }
+        if (Sensor has :disableSensorType) {
+            try {
+                Sensor.disableSensorType(Sensor.SENSOR_HEARTRATE);
+            } catch (eDis) {
+            }
         }
         try {
             Sensor.setEnabledSensors([] as Array<Sensor.SensorType>);
@@ -501,7 +594,7 @@ class BiofeedbackSession {
     }
 
     private function syncBeatIntervalListener() as Void {
-        var shouldListen = mServicesRunning && (mPhase == PHASE_ACTIVE) && hrm.isConnected();
+        var shouldListen = mAppActive && mServicesRunning && (mPhase == PHASE_ACTIVE) && hrm.isConnected();
         if (shouldListen) {
             if (!mBeatListenerActive && (Sensor has :registerSensorDataListener)) {
                 try {
@@ -594,6 +687,15 @@ class BiofeedbackSession {
 
         var nowMs = System.getTimer();
         var dispMode = currentSystemDisplayMode();
+        if (mPhase == PHASE_LOBBY) {
+            if (mLastDisplayMode != DISPLAY_HIGH_POWER && dispMode == DISPLAY_HIGH_POWER) {
+                mLastUserInteractAtMs = nowMs;
+            }
+            if (checkLobbyIdleSleep(nowMs, dispMode)) {
+                mLastDisplayMode = dispMode;
+                return;
+            }
+        }
         manageScreenKeepAwake(nowMs, dispMode, mLastDisplayMode);
         syncTimerCadence();
 
@@ -620,7 +722,7 @@ class BiofeedbackSession {
 
         var curHrmState = hrm.state();
         var hrmChanged = (curHrmState != mLastHrmState);
-        var shouldDraw = shouldRequestDisplayUpdate(dispMode, mLastDisplayMode, hrmChanged);
+        var shouldDraw = mAppActive && shouldRequestDisplayUpdate(dispMode, mLastDisplayMode, hrmChanged);
         mLastDisplayMode = dispMode;
         mLastHrmState = curHrmState;
 

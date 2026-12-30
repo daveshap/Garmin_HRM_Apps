@@ -297,6 +297,13 @@ class HrmManager {
 
     private function teardownBle(nowMs as Number) as Void {
         stopBleScan(nowMs);
+        if (Toybox has :BluetoothLowEnergy) {
+            try {
+                BluetoothLowEnergy.setScanState(BluetoothLowEnergy.SCAN_STATE_OFF);
+            } catch (eOff) {
+            }
+        }
+        mBleScanning = false;
         releaseAnyLegacyCiqBlePairings();
         if (mBleDelegate != null) {
             (mBleDelegate as HrmBleDelegate).detach();
@@ -370,7 +377,30 @@ class HrmManager {
     public function stopListening() as Void {
         var nowMs = System.getTimer();
         mRadioActive = false;
+        mPendingNativeReenable = false;
         teardownBle(nowMs);
+        mRunningDynamics = null;
+        mState = STATE_SEARCHING;
+        mStrapBpm = null;
+        mLastPacketMs = null;
+        mLastRadioBeaconMs = null;
+        mCandidateFirstMs = null;
+        mCandidatePackets = 0;
+        mReconnectStartedMs = null;
+        mLatestSystemHr = null;
+        mLastSystemHrMs = null;
+    }
+
+    public function suspendPassiveRadios() as Void {
+        var nowMs = System.getTimer();
+        stopBleScan(nowMs);
+        if (Toybox has :BluetoothLowEnergy) {
+            try {
+                BluetoothLowEnergy.setScanState(BluetoothLowEnergy.SCAN_STATE_OFF);
+            } catch (eOff) {
+            }
+        }
+        mBleScanning = false;
         mRunningDynamics = null;
     }
 

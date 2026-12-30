@@ -178,8 +178,8 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
                 return true;
             }
             if (phase == WorkoutSession.PHASE_SAVED) {
-                mSession.returnToLobby();
-                return true;
+                mSession.stopAppServices();
+                return false;
             }
             // In PHASE_LOBBY, return false so the system exits the watch-app cleanly.
             return false;
@@ -189,6 +189,7 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
     }
 
     private function handleStartStopButton() as Boolean {
+        mSession.notifyUserInteraction(System.getTimer());
         var phase = mSession.phase();
         if (phase == WorkoutSession.PHASE_LOBBY) {
             mSession.requestStartFromLobby();
@@ -204,7 +205,7 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
             return true;
         }
         if (phase == WorkoutSession.PHASE_SAVED) {
-            mSession.returnToLobby();
+            mSession.exitSavedApp();
             return true;
         }
         return false;
@@ -212,7 +213,9 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
 
     // Middle-left UP button or touch swipe down -> previous page
     public function onPreviousPage() as Boolean {
-        if (isRecentTouchPageTurn(System.getTimer())) {
+        var nowMs = System.getTimer();
+        mSession.notifyUserInteraction(nowMs);
+        if (isRecentTouchPageTurn(nowMs)) {
             return true;
         }
         return stepPageByDirection(-1);
@@ -220,7 +223,9 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
 
     // Bottom-left DOWN button or touch swipe up -> next page
     public function onNextPage() as Boolean {
-        if (isRecentTouchPageTurn(System.getTimer())) {
+        var nowMs = System.getTimer();
+        mSession.notifyUserInteraction(nowMs);
+        if (isRecentTouchPageTurn(nowMs)) {
             return true;
         }
         return stepPageByDirection(1);
@@ -228,6 +233,7 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
 
     // Long-press UP (MENU) -> quick action menu (Reconnect HRM, Mark Lap, Mode, Forget Strap)
     public function onMenu() as Boolean {
+        mSession.notifyUserInteraction(System.getTimer());
         var phase = mSession.phase();
         if (phase == WorkoutSession.PHASE_SAVED) {
             return true;
@@ -321,7 +327,9 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
     //   - Lobby Bottom Start Pill: start workout
     //   - Saved After-Action Report: bottom [ DONE ] pill returns to Lobby; left/right edge taps flip pages
     public function onTap(clickEvent as WatchUi.ClickEvent) as Boolean {
-        if (isRecentTouchPageTurn(System.getTimer())) {
+        var nowMs = System.getTimer();
+        mSession.notifyUserInteraction(nowMs);
+        if (isRecentTouchPageTurn(nowMs)) {
             return true;
         }
         var coords = clickEvent.getCoordinates();
@@ -378,11 +386,11 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
         }
 
         if (phase == WorkoutSession.PHASE_SAVED) {
-            // Dedicated bottom [ DONE ] pill (y >= 364, x: 108..346) returns to Lobby
-            // so swiping/tapping the report body never accidentally dismisses the After-Action Report!
+            // Dedicated bottom [ DONE ] pill (y >= 364, x: 108..346) exits cleanly to watch face
+            // with all radios OFF (never silently re-igniting SatIQ GPS / BLE in PHASE_LOBBY!).
             if (y >= 364 && x >= 108 && x <= 346) {
                 mSession.hrm.feedbackTick();
-                mSession.returnToLobby();
+                mSession.exitSavedApp();
                 return true;
             }
             // Convenient left/right edge tap to step through the 3 After-Action Report screens
