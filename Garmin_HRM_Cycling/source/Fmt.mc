@@ -37,30 +37,19 @@ module Pal {
     const AOD_RED = 0xB82E3D;
 
     // Personal 5-Zone HR palette (high outdoor contrast on AMOLED black)
-    const Z0 = 0x8A94A6;   // Below Zone 1
-    const Z1 = 0xA6B4CC;   // Zone 1: Warm Up
-    const Z2 = 0x2D96FF;   // Zone 2: Endurance
-    const Z3 = 0x19E68C;   // Zone 3: Tempo / Aerobic
-    const Z4 = 0xFF9422;   // Zone 4: Threshold
-    const Z5 = 0xFF384C;   // Zone 5: Maximum
+    const Z0 = StaminaWidgets.Z0;
+    const Z1 = StaminaWidgets.Z1;
+    const Z2 = StaminaWidgets.Z2;
+    const Z3 = StaminaWidgets.Z3;
+    const Z4 = StaminaWidgets.Z4;
+    const Z5 = StaminaWidgets.Z5;
 
     function zoneColor(zone as Number) as Number {
-        if (zone <= 0) { return Z0; }
-        if (zone == 1) { return Z1; }
-        if (zone == 2) { return Z2; }
-        if (zone == 3) { return Z3; }
-        if (zone == 4) { return Z4; }
-        return Z5;
+        return StaminaWidgets.zoneColor(zone);
     }
 
     function lerp(c1 as Number, c2 as Number, f as Float) as Number {
-        var r1 = (c1 >> 16) & 0xFF;
-        var g1 = (c1 >> 8) & 0xFF;
-        var b1 = c1 & 0xFF;
-        var r = (r1 + (((c2 >> 16) & 0xFF) - r1) * f + 0.5f).toNumber();
-        var g = (g1 + (((c2 >> 8) & 0xFF) - g1) * f + 0.5f).toNumber();
-        var b = (b1 + ((c2 & 0xFF) - b1) * f + 0.5f).toNumber();
-        return (r << 16) | (g << 8) | b;
+        return HudPrimitives.lerpColor(c1, c2, f);
     }
 }
 

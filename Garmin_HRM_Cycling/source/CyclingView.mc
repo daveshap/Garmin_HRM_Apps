@@ -49,43 +49,17 @@ class CyclingView extends WatchUi.View {
         mPlotSmooth = new Array<Float>[PLOT_CAP];
     }
 
-    private function loadBoldFont(size as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            var vf = Graphics.getVectorFont({
-                :face => ["RobotoCondensedBold", "RobotoBold", "BionicBold", "RobotoRegular"],
-                :size => size
-            });
-            if (vf != null) {
-                return vf;
-            }
-        }
-        return fallback;
-    }
-
-    private function loadRegFont(size as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            var vf = Graphics.getVectorFont({
-                :face => ["RobotoCondensedRegular", "RobotoRegular"],
-                :size => size
-            });
-            if (vf != null) {
-                return vf;
-            }
-        }
-        return fallback;
-    }
-
     public function onLayout(dc as Graphics.Dc) as Void {
-        fB134 = loadBoldFont(134, Graphics.FONT_NUMBER_THAI_HOT);
-        fB112 = loadBoldFont(112, Graphics.FONT_NUMBER_THAI_HOT);
-        fB96  = loadBoldFont(96,  Graphics.FONT_NUMBER_HOT);
-        fB76  = loadBoldFont(76,  Graphics.FONT_NUMBER_MEDIUM);
-        fB56  = loadBoldFont(56,  Graphics.FONT_NUMBER_MILD);
-        fB44  = loadBoldFont(44,  Graphics.FONT_LARGE);
-        fB38  = loadBoldFont(38,  Graphics.FONT_LARGE);
-        fB28  = loadBoldFont(28,  Graphics.FONT_MEDIUM);
-        fB24  = loadBoldFont(24,  Graphics.FONT_SMALL);
-        fR23  = loadRegFont(23,   Graphics.FONT_SMALL);
+        fB134 = HudPrimitives.loadBoldFont(134, Graphics.FONT_NUMBER_THAI_HOT);
+        fB112 = HudPrimitives.loadBoldFont(112, Graphics.FONT_NUMBER_THAI_HOT);
+        fB96  = HudPrimitives.loadBoldFont(96,  Graphics.FONT_NUMBER_HOT);
+        fB76  = HudPrimitives.loadBoldFont(76,  Graphics.FONT_NUMBER_MEDIUM);
+        fB56  = HudPrimitives.loadBoldFont(56,  Graphics.FONT_NUMBER_MILD);
+        fB44  = HudPrimitives.loadBoldFont(44,  Graphics.FONT_LARGE);
+        fB38  = HudPrimitives.loadBoldFont(38,  Graphics.FONT_LARGE);
+        fB28  = HudPrimitives.loadBoldFont(28,  Graphics.FONT_MEDIUM);
+        fB24  = HudPrimitives.loadBoldFont(24,  Graphics.FONT_SMALL);
+        fR23  = HudPrimitives.loadRegFont(23,   Graphics.FONT_SMALL);
         fIcons = WatchUi.loadResource(Rez.Fonts.F_icons24) as WatchUi.FontResource;
     }
 
@@ -136,10 +110,7 @@ class CyclingView extends WatchUi.View {
     // ------------------------------------------------------------------ Shared Primitives
 
     private function drawIcon(dc as Graphics.Dc, x as Number, y as Number, ch as String, col as Number) as Void {
-        if (fIcons != null) {
-            dc.setColor(col, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(x, y, fIcons as WatchUi.FontResource, ch, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        }
+        HudPrimitives.drawIcon(dc, fIcons, x, y, ch, col);
     }
 
     private function drawPill(
@@ -153,21 +124,11 @@ class CyclingView extends WatchUi.View {
         borderCol as Number,
         borderW as Number
     ) as Void {
-        dc.setColor(fillCol, Graphics.COLOR_TRANSPARENT);
-        dc.fillRoundedRectangle(x, y, w, h, r);
-        if (borderW > 0) {
-            dc.setPenWidth(borderW);
-            dc.setColor(borderCol, Graphics.COLOR_TRANSPARENT);
-            dc.drawRoundedRectangle(x, y, w, h, r);
-            dc.setPenWidth(1);
-        }
+        HudPrimitives.drawPill(dc, x, y, w, h, r, fillCol, borderCol, borderW);
     }
 
     private function drawHDivider(dc as Graphics.Dc, y as Number, halfSpan as Number) as Void {
-        dc.setPenWidth(2);
-        dc.setColor(Pal.TRACK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(CX - halfSpan, y, CX + halfSpan, y);
-        dc.setPenWidth(1);
+        HudPrimitives.drawHDivider(dc, CX, y, halfSpan, Pal.TRACK);
     }
 
     // Picks one balanced font size so side-by-side 2-column split numbers match optical cap height
@@ -178,16 +139,7 @@ class CyclingView extends WatchUi.View {
         rightTxt as String,
         maxPx as Number
     ) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(leftTxt, fB76) <= maxPx && dc.getTextWidthInPixels(rightTxt, fB76) <= maxPx) {
-            return fB76;
-        }
-        if (dc.getTextWidthInPixels(leftTxt, fB56) <= maxPx && dc.getTextWidthInPixels(rightTxt, fB56) <= maxPx) {
-            return fB56;
-        }
-        if (dc.getTextWidthInPixels(leftTxt, fB44) <= maxPx && dc.getTextWidthInPixels(rightTxt, fB44) <= maxPx) {
-            return fB44;
-        }
-        return fB38;
+        return HudPrimitives.fitMatchedFont4(dc, leftTxt, rightTxt, maxPx, fB76, fB56, fB44, fB38);
     }
 
     private function fitMatchedSplitFontCap56(
@@ -196,35 +148,19 @@ class CyclingView extends WatchUi.View {
         rightTxt as String,
         maxPx as Number
     ) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(leftTxt, fB56) <= maxPx && dc.getTextWidthInPixels(rightTxt, fB56) <= maxPx) {
-            return fB56;
-        }
-        if (dc.getTextWidthInPixels(leftTxt, fB44) <= maxPx && dc.getTextWidthInPixels(rightTxt, fB44) <= maxPx) {
-            return fB44;
-        }
-        return fB38;
+        return HudPrimitives.fitMatchedFont3(dc, leftTxt, rightTxt, maxPx, fB56, fB44, fB38);
     }
 
     private function fitBannerFont(dc as Graphics.Dc, txt as String, maxPx as Number) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(txt, fB38) <= maxPx) {
-            return fB38;
-        }
-        if (dc.getTextWidthInPixels(txt, fB28) <= maxPx) {
-            return fB28;
-        }
-        return fB24;
+        return HudPrimitives.fitFont3(dc, txt, maxPx, fB38, fB28, fB24);
     }
 
     private function staminaAccentForPct(stamPct as Number) as Number {
-        if (stamPct >= 55) { return Pal.HRM_OK; }
-        if (stamPct >= 22) { return Pal.HRM_SEARCH; }
-        return Pal.HRM_DROP;
+        return StaminaWidgets.staminaColor(stamPct, Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP);
     }
 
     private function strainAccentForPct(strPct as Number) as Number {
-        if (strPct < 45) { return Pal.HRM_OK; }
-        if (strPct < 82) { return Pal.HRM_SEARCH; }
-        return Pal.HRM_DROP;
+        return StaminaWidgets.strainColor(strPct, Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP);
     }
 
     // ------------------------------------------------------------------ Dimmed Low-Power AOD (< 8% lit, 15s orbit)
@@ -398,15 +334,7 @@ class CyclingView extends WatchUi.View {
     }
 
     private function drawActiveHeader(dc as Graphics.Dc, nowMs as Number) as Void {
-        var count = CyclingSession.PAGE_COUNT;
-        var activePage = mSession.page();
-        var dotStep = 18;
-        var startX = CX - (((count - 1) * dotStep) / 2).toNumber();
-        for (var i = 0; i < count; i++) {
-            var dx = startX + i * dotStep;
-            dc.setColor((i == activePage) ? Pal.INK : 0x48566B, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(dx, 24, (i == activePage) ? 4 : 3);
-        }
+        HudPrimitives.drawPageDots(dc, CX, 24, CyclingSession.PAGE_COUNT, mSession.page(), 18, 3, Pal.INK, 0x48566B);
 
         // Twin Status Capsules (y = 44..78): Left [ STRAP ] | Right [ GPS (reticle "G") / PAUSED ]
         var hrmState = mSession.hrm.state();
@@ -543,11 +471,8 @@ class CyclingView extends WatchUi.View {
         var yBot = y0 + h - 16;
         var plotH = yBot - yTop;
 
-        dc.setColor(0x1D2838, Graphics.COLOR_TRANSPARENT);
         var midYLine = yTop + (plotH / 2);
-        for (var dx = x0 + padLeft; dx < x0 + padLeft + plotW; dx += 12) {
-            dc.drawLine(dx, midYLine, dx + 6, midYLine);
-        }
+        HudPrimitives.drawDashedHLine(dc, x0 + padLeft, x0 + padLeft + plotW, midYLine, 6, 12, 0x1D2838);
 
         var yMaxLbl = yBot - Fmt.round(((maxV - lo).toFloat() / (hi - lo).toFloat()) * plotH.toFloat());
         var yMinLbl = yBot - Fmt.round(((minV - lo).toFloat() / (hi - lo).toFloat()) * plotH.toFloat());
@@ -558,13 +483,9 @@ class CyclingView extends WatchUi.View {
             yMinLbl = y0 + h - 20;
         }
 
-        var maxTxt = maxV.format("%d");
-        var minTxt = minV.format("%d");
         var rightEdgeX = x0 + w - 12;
-        dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(rightEdgeX - dc.getTextWidthInPixels(maxTxt, fB24), yMaxLbl, fB24, maxTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(Pal.DIM, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(rightEdgeX - dc.getTextWidthInPixels(minTxt, fB24), yMinLbl, fB24, minTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        HudPrimitives.drawRightText(dc, rightEdgeX, yMaxLbl, fB24, maxV.format("%d"), Pal.INK);
+        HudPrimitives.drawRightText(dc, rightEdgeX, yMinLbl, fB24, minV.format("%d"), Pal.DIM);
 
         var totalPts = hasLive ? (n + 1) : n;
         var denom = (totalPts > 1) ? (totalPts - 1).toFloat() : 1.0f;
@@ -604,10 +525,7 @@ class CyclingView extends WatchUi.View {
         dc.setPenWidth(1);
 
         if (lastX >= 0) {
-            dc.setColor(lastCol, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(lastX, lastY, 6);
-            dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(lastX, lastY, 2);
+            HudPrimitives.drawLiveDot(dc, lastX, lastY, lastCol, Pal.INK);
         }
     }
 
@@ -849,17 +767,14 @@ class CyclingView extends WatchUi.View {
         drawTwoLayerStaminaBar(dc, 59, 224, 336, 24, stam, capPct, strapOk ? ce.dfaWindowBeats() : 0);
 
         // 5. Lower 2-Column Physiological Engine Split: DFA A1 | BR / MIN
-        dc.setPenWidth(2);
-        dc.setColor(Pal.TRACK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(CX, 268, CX, 372);
-        dc.setPenWidth(1);
+        HudPrimitives.drawVDivider(dc, CX, 268, 372, Pal.TRACK);
 
         var a1Str = "--";
         var a1Col = Pal.SUBTLE;
         if (a1 != null) {
             var av = a1 as Float;
             a1Str = av.format("%.2f");
-            a1Col = (av >= 0.75f) ? Pal.HRM_OK : ((av >= 0.50f) ? Pal.HRM_SEARCH : Pal.HRM_DROP);
+            a1Col = StaminaWidgets.dfaColor(av, Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP);
         }
 
         var brStr = "--";
@@ -867,7 +782,7 @@ class CyclingView extends WatchUi.View {
         if (br != null && (br as Number) > 0) {
             var bv = br as Number;
             brStr = bv.format("%d");
-            brCol = (bv <= 28) ? Pal.HRM_OK : ((bv <= 39) ? Pal.HRM_SEARCH : Pal.HRM_DROP);
+            brCol = StaminaWidgets.brColor(bv, Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP);
         }
 
         var botFont = fitMatchedSplitFont(dc, a1Str, brStr, 144);
@@ -883,10 +798,6 @@ class CyclingView extends WatchUi.View {
         dc.drawText(316, 336, botFont, brStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
-    // Continuous 2-Layer Elden-Ring-Style Stamina Tank:
-    //   - Left fill: exact proportional Current Stamina (0..stamPct%)
-    //   - Middle dark track: open recoverable tank (stamPct%..capPct%) with subtle interior quarter marks
-    //   - Right hatched crimson zone: exact proportional Durability Max-Tank Cap (capPct%..100%)
     private function drawTwoLayerStaminaBar(
         dc as Graphics.Dc,
         x0 as Number,
@@ -897,67 +808,10 @@ class CyclingView extends WatchUi.View {
         capPct as Number,
         warmupBeats as Number
     ) as Void {
-        // Base open tank container
-        drawPill(dc, x0, y0, barW, barH, 8, 0x0E1622, 0x2B3B52, 2);
-
-        var innerX = x0 + 3;
-        var innerY = y0 + 3;
-        var innerW = barW - 6;
-        var innerH = barH - 6;
-
-        // Subtle interior 25% / 50% / 75% reference notches inside dark track
-        dc.setColor(0x223044, Graphics.COLOR_TRANSPARENT);
-        for (var q = 1; q <= 3; q++) {
-            var qx = innerX + ((innerW * q) / 4).toNumber();
-            dc.drawLine(qx, innerY + 2, qx, innerY + innerH - 2);
-        }
-
-        // Exact proportional Durability-Locked right cap zone (capPct%..100%)
-        var capPx = innerW;
-        if (capPct < 100) {
-            capPx = Fmt.round((capPct.toFloat() / 100.0f) * innerW.toFloat());
-            if (capPx < 16) { capPx = 16; }
-            if (capPx > innerW - 14) { capPx = innerW - 14; }
-            var lockX = innerX + capPx + 2;
-            var lockW = (innerX + innerW) - lockX;
-            if (lockW > 4) {
-                dc.setColor(0x4A121C, Graphics.COLOR_TRANSPARENT);
-                dc.fillRoundedRectangle(lockX, innerY, lockW, innerH, 5);
-                // Crisp diagonal crimson hatch lines inside locked zone
-                dc.setPenWidth(2);
-                dc.setColor(Pal.CORAL, Graphics.COLOR_TRANSPARENT);
-                for (var hx = lockX + 4; hx < lockX + lockW - 2; hx += 10) {
-                    var xEnd = hx + 7;
-                    if (xEnd > lockX + lockW - 2) { xEnd = lockX + lockW - 2; }
-                    dc.drawLine(hx, innerY + innerH - 2, xEnd, innerY + 2);
-                }
-                // Crisp crimson ceiling wall separated cleanly by 2px from open track
-                dc.setPenWidth(3);
-                dc.drawLine(innerX + capPx, y0 - 3, innerX + capPx, y0 + barH + 3);
-                dc.setPenWidth(1);
-            }
-        }
-
-        // Exact proportional current Stamina fill (or dim warmup charge)
-        var fillW = 0;
-        var fillCol = 0x1D334A;
-        if (stamPct != null) {
-            var sv = stamPct as Number;
-            fillCol = staminaAccentForPct(sv);
-            if (sv > 0) {
-                fillW = Fmt.round((sv.toFloat() / 100.0f) * innerW.toFloat());
-                if (fillW < 8) { fillW = 8; }
-                if (fillW > capPx - 2) { fillW = capPx - 2; }
-            }
-        } else if (warmupBeats > 0) {
-            var wb = (warmupBeats >= DfaStaminaEngine.DFA_MIN_BEATS) ? (DfaStaminaEngine.DFA_MIN_BEATS - 1) : warmupBeats;
-            fillW = Fmt.round((wb.toFloat() / DfaStaminaEngine.DFA_MIN_BEATS.toFloat()) * innerW.toFloat());
-            if (fillW > capPx - 2) { fillW = capPx - 2; }
-        }
-        if (fillW > 0) {
-            dc.setColor(fillCol, Graphics.COLOR_TRANSPARENT);
-            dc.fillRoundedRectangle(innerX, innerY, fillW, innerH, 5);
-        }
+        StaminaWidgets.drawTwoLayerStaminaBar(
+            dc, x0, y0, barW, barH, stamPct, capPct, warmupBeats,
+            Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP, Pal.CORAL
+        );
     }
 
     // ------------------------------------------------------------------ Page 5: Climb, Power & Strain Correlation
@@ -1025,9 +879,7 @@ class CyclingView extends WatchUi.View {
         var liveStrain = strapOk ? mSession.cardio.strainPct() : null;
         var strHdr = (liveStrain != null) ? ("STRAIN " + (liveStrain as Number).format("%d") + "%") : "STRAIN --";
         var strHdrCol = (liveStrain != null) ? strainAccentForPct(liveStrain as Number) : Pal.SUBTLE;
-        dc.setColor(strHdrCol, Graphics.COLOR_TRANSPARENT);
-        var shW = dc.getTextWidthInPixels(strHdr, fB24);
-        dc.drawText(x0 + w - 12 - shW, y0 + 18, fB24, strHdr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        HudPrimitives.drawRightText(dc, x0 + w - 12, y0 + 18, fB24, strHdr, strHdrCol);
 
         // Explicit right-side Strain Y-axis gutter (100% / 0%) with generous clearance below header
         var padL = 16;
@@ -1039,23 +891,13 @@ class CyclingView extends WatchUi.View {
 
         var yVt1 = yBot - Fmt.round(0.45f * plotH.toFloat());
         var yVt2 = yBot - Fmt.round(0.82f * plotH.toFloat());
-        dc.setColor(0x28364A, Graphics.COLOR_TRANSPARENT);
-        for (var gx = x0 + padL; gx < x0 + padL + plotW; gx += 12) {
-            dc.drawLine(gx, yVt1, gx + 5, yVt1);
-        }
-        dc.setColor(0x471B24, Graphics.COLOR_TRANSPARENT);
-        for (var rx = x0 + padL; rx < x0 + padL + plotW; rx += 12) {
-            dc.drawLine(rx, yVt2, rx + 5, yVt2);
-        }
+        HudPrimitives.drawDashedHLine(dc, x0 + padL, x0 + padL + plotW, yVt1, 5, 12, 0x28364A);
+        HudPrimitives.drawDashedHLine(dc, x0 + padL, x0 + padL + plotW, yVt2, 5, 12, 0x471B24);
 
         // Right Y-axis strain scale bounds (consistent "%" formatting on both 100% and 0%!)
         var axRightX = x0 + w - 10;
-        dc.setColor(Pal.CORAL, Graphics.COLOR_TRANSPARENT);
-        var t100 = "100%";
-        dc.drawText(axRightX - dc.getTextWidthInPixels(t100, fR23), yTop + 10, fR23, t100, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        var t0 = "0%";
-        dc.drawText(axRightX - dc.getTextWidthInPixels(t0, fR23), yBot - 6, fR23, t0, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        HudPrimitives.drawRightText(dc, axRightX, yTop + 10, fR23, "100%", Pal.CORAL);
+        HudPrimitives.drawRightText(dc, axRightX, yBot - 6, fR23, "0%", Pal.SUBTLE);
 
         // Layer 1: Subtle Slate-Charcoal Terrain Backdrop (capped to bottom 65% of plotH so it never
         // competes with the bright foreground Strain line or touches the 100% Strain ceiling!)
@@ -1085,13 +927,7 @@ class CyclingView extends WatchUi.View {
                     if (cVal == FullSeriesBuffer.MISSING) {
                         mPlotSmooth[s] = -999999.0f;
                     } else {
-                        var acc = cVal.toFloat() * 6.0f;
-                        var wSum = 6.0f;
-                        if (s >= 1 && eVals[s - 1] != FullSeriesBuffer.MISSING) { acc += eVals[s - 1].toFloat() * 4.0f; wSum += 4.0f; }
-                        if (s + 1 < capN && eVals[s + 1] != FullSeriesBuffer.MISSING) { acc += eVals[s + 1].toFloat() * 4.0f; wSum += 4.0f; }
-                        if (s >= 2 && eVals[s - 2] != FullSeriesBuffer.MISSING) { acc += eVals[s - 2].toFloat(); wSum += 1.0f; }
-                        if (s + 2 < capN && eVals[s + 2] != FullSeriesBuffer.MISSING) { acc += eVals[s + 2].toFloat(); wSum += 1.0f; }
-                        mPlotSmooth[s] = acc / wSum;
+                        mPlotSmooth[s] = HudPrimitives.smoothedSample5(eVals, capN, s);
                     }
                 }
 
@@ -1183,10 +1019,7 @@ class CyclingView extends WatchUi.View {
             dc.setPenWidth(1);
 
             if (lastSx >= 0) {
-                dc.setColor(lastSc, Graphics.COLOR_TRANSPARENT);
-                dc.fillCircle(lastSx, lastSy, 6);
-                dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-                dc.fillCircle(lastSx, lastSy, 2);
+                HudPrimitives.drawLiveDot(dc, lastSx, lastSy, lastSc, Pal.INK);
             }
         } else if (en < 2) {
             dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
@@ -1198,13 +1031,7 @@ class CyclingView extends WatchUi.View {
 
     private function drawSavedSummary(dc as Graphics.Dc, isMetricDist as Boolean, isMetricElev as Boolean) as Void {
         var sp = mSession.summaryPage();
-        var count = CyclingSession.SUMMARY_PAGE_COUNT;
-        var dotStep = 18;
-        var startX = CX - (((count - 1) * dotStep) / 2).toNumber();
-        for (var i = 0; i < count; i++) {
-            dc.setColor((i == sp) ? Pal.HRM_OK : 0x48566B, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(startX + i * dotStep, 24, (i == sp) ? 4 : 3);
-        }
+        HudPrimitives.drawPageDots(dc, CX, 24, CyclingSession.SUMMARY_PAGE_COUNT, sp, 18, 3, Pal.HRM_OK, 0x48566B);
 
         if (sp == CyclingSession.SUMMARY_TOTALS) {
             drawAarTotals(dc, isMetricDist);

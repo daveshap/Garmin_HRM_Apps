@@ -1,16 +1,25 @@
-"""Generate halo-free 8-bit grayscale BMFont icon atlas for Garmin_HRM_4x4.
+"""Unified halo-free 8-bit grayscale BMFont icon atlas generator for all 5 Garmin HRM WatchApps.
 
-Uses 8-bit grayscale white-on-black (`mode="L"`, `alphaChnl=1`) and integer 16x16 box
-downsampling (`.reduce(16)`) for crisp, zero-halo icons on Forerunner 965 AMOLED.
+Preserves the SkyRing / Garmin AMOLED BMFont root-cause fix across every app while keeping
+each app's `resources/fonts/icons24.{png,fnt}` atlas separate and lean in RAM:
+  - Outputs 8-bit grayscale white-on-black (`mode="L"`, `0=transparent`..`255=opaque`)
+    with `alphaChnl=1 redChnl=0 greenChnl=0 blueChnl=0` (matching Garmin's BMFont spec).
+  - Uses integer 16x16 box downsampling (`.reduce(16)`) instead of `LANCZOS` + RGBA,
+    preventing negative-lobe sinc ringing from inflating `1/255` alpha ripples into
+    solid 100%-bright concentric halo outlines on FR965 AMOLED hardware.
+
+Usage:
+  python tools/gen_icons.py --app all
+  python tools/gen_icons.py --app walk|4x4|biofeedback|mobility|cycling
 """
+import argparse
 import math
 import os
 import re
 from pathlib import Path
 from PIL import Image, ImageDraw
 
-HERE = Path(__file__).resolve().parent
-OUT = HERE.parent / "resources" / "fonts"
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def _arc_pts(x1, y1, rx, ry, phi_deg, fa, fs, x2, y2, steps=48):
@@ -173,7 +182,12 @@ def svg_icon(body: str, px: int, default_sw: float) -> Image.Image:
             if is_filled:
                 dr.rounded_rectangle([x_v, y_v, x_v + w_v, y_v + h_v], radius=rx_v, fill=255)
             else:
-                dr.rounded_rectangle([x_v, y_v, x_v + w_v, y_v + h_v], radius=rx_v, outline=255, width=int(round(sw * scale)))
+                dr.rounded_rectangle(
+                    [x_v, y_v, x_v + w_v, y_v + h_v],
+                    radius=rx_v,
+                    outline=255,
+                    width=int(round(sw * scale)),
+                )
         elif kind == "path":
             for pts_24, _ in _parse_path(kv["d"]):
                 stroke_poly(pts_24, 0.0 if (is_filled and kv.get("stroke") == "none") else sw, fill_closed=is_filled)
@@ -196,50 +210,149 @@ def pack(glyphs, pad=2, maxw=256):
     return placed, maxw, Hp
 
 
-def write_fnt(name: str, px: int, icons: dict, sw: float):
+def write_fnt(out_dir: Path, face: str, name: str, px: int, icons: dict, sw: float):
     glyphs = [dict(id=ord(ch), img=svg_icon(body, px, sw), xo=0, yo=0, adv=px) for ch, body in icons.items()]
     placed, W, H = pack(glyphs)
     atlas = Image.new("L", (W, H), 0)
     lines = [
-        f'info face="FourByFourIcons" size={px} bold=0 italic=0 charset="" unicode=1 stretchH=100 smooth=1 aa=1 padding=0,0,0,0 spacing=1,1 outline=0',
+        f'info face="{face}" size={px} bold=0 italic=0 charset="" unicode=1 stretchH=100 smooth=1 aa=1 padding=0,0,0,0 spacing=1,1 outline=0',
         f'common lineHeight={px} base={px} scaleW={W} scaleH={H} pages=1 packed=0 alphaChnl=1 redChnl=0 greenChnl=0 blueChnl=0',
         f'page id=0 file="{name}.png"',
-        f'chars count={len(glyphs)}'
+        f'chars count={len(glyphs)}',
     ]
     for g, (gx, gy) in zip(glyphs, placed):
         a = g["img"]
         atlas.paste(a, (gx, gy))
-        lines.append(f"char id={g['id']} x={gx} y={gy} width={a.size[0]} height={a.size[1]} xoffset={g['xo']} yoffset={g['yo']} xadvance={g['adv']} page=0 chnl=15")
-    atlas.save(OUT / f"{name}.png")
-    (OUT / f"{name}.fnt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lines.append(
+            f"char id={g['id']} x={gx} y={gy} width={a.size[0]} height={a.size[1]} "
+            f"xoffset={g['xo']} yoffset={g['yo']} xadvance={g['adv']} page=0 chnl=15"
+        )
+    os.makedirs(out_dir, exist_ok=True)
+    atlas.save(out_dir / f"{name}.png")
+    (out_dir / f"{name}.fnt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    xml = [
+        "<fonts>",
+        "    <!-- Text uses Garmin native vector fonts; only 8-bit grayscale icon glyphs are bundled. -->",
+        f'    <font id="F_icons24" filename="{name}.fnt" antialias="true" />',
+        "</fonts>",
+    ]
+    (out_dir / "fonts.xml").write_text("\n".join(xml) + "\n", encoding="utf-8")
+    return W, H, len(glyphs)
 
 
-# 26x26 high-legibility 4x4 HRM glyphs:
-#   C: Chest-Strap HRM 600 Pod
-#   S: Satellite / GPS Lock Beacon
-#   M: Mountain / Hill Climb
-#   H: Heart
-#   K: Checkmark
-ICONS_26 = {
-    'C': '<path d="M1.5 10.2h4.6M1.5 13.8h4.6M17.9 10.2h4.6M17.9 13.8h4.6" stroke-width="2.1"/><rect x="6.0" y="6.8" width="12.0" height="10.4" rx="3.8" stroke-width="2.1"/><path d="M8.7 12.2h1.7l1.1-2.3 1.4 4.4 1.1-2.1h1.3" stroke-width="1.8"/>',
-    'S': '<circle cx="12" cy="12" r="3.0" fill="#fff" stroke="none"/><path d="M7.5 16.5a6.4 6.4 0 0 1 0-9.0M16.5 7.5a6.4 6.4 0 0 1 0 9.0M4.5 19.5a10.6 10.6 0 0 1 0-15.0M19.5 4.5a10.6 10.6 0 0 1 0 15.0" stroke-width="2.0"/>',
-    'M': '<path d="M2.5 19.0L10.0 6.5L14.8 14.0L17.5 10.5L21.5 19.0Z" stroke-width="2.1"/>',
-    'H': '<path d="M12 20.0s-7.5-4.5-7.5-10.0A4.2 4.2 0 0 1 12 7.3a4.2 4.2 0 0 1 7.5 2.7c0 5.5-7.5 10.0-7.5 10.0z"/>',
-    'K': '<path d="M4.5 12.6l5.0 5.0 10.0-10.8" stroke-width="2.4"/>',
+# Shared canonical SVG icon strokes (24x24 viewBox) reused selectively per app atlas
+GLYPH_CHEST_POD = (
+    '<path d="M1.5 10.2h4.6M1.5 13.8h4.6M17.9 10.2h4.6M17.9 13.8h4.6" stroke-width="2.1"/>'
+    '<rect x="6.0" y="6.8" width="12.0" height="10.4" rx="3.8" stroke-width="2.1"/>'
+    '<path d="M8.7 12.2h1.7l1.1-2.3 1.4 4.4 1.1-2.1h1.3" stroke-width="1.8"/>'
+)
+GLYPH_HEART = '<path d="M12 20.0s-7.5-4.5-7.5-10.0A4.2 4.2 0 0 1 12 7.3a4.2 4.2 0 0 1 7.5 2.7c0 5.5-7.5 10.0-7.5 10.0z"/>'
+GLYPH_RECONNECT = '<path d="M19.2 12a7.2 7.2 0 1 1-2.1-5.1M19.4 4.2v3.6h-3.6" stroke-width="2.2"/>'
+GLYPH_CHECK = '<path d="M4.5 12.6l5.0 5.0 10.0-10.8" stroke-width="2.4"/>'
+GLYPH_GPS_TARGET = (
+    '<circle cx="12" cy="12" r="5.6" stroke-width="2.0"/>'
+    '<path d="M12 2.2v3.2M12 18.6v3.2M2.2 12h3.2M18.6 12h3.2" stroke-width="2.1"/>'
+    '<circle cx="12" cy="12" r="1.7" fill="#fff" stroke="none"/>'
+)
+GLYPH_ASCENT = '<path d="M12 20.0V4.5M6.2 10.2L12 4.5l5.8 5.7" stroke-width="2.3"/>'
+GLYPH_DESCENT = '<path d="M12 4.0v15.5M6.2 13.8L12 19.5l5.8-5.7" stroke-width="2.3"/>'
+
+
+APP_SPECS = {
+    "walk": {
+        "dir": "Garmin_HRM_Walk_Hike",
+        "face": "WalkHikeIcons",
+        "px": 26,
+        "sw": 2.15,
+        "icons": {
+            "C": GLYPH_CHEST_POD,
+            "W": '<path d="M9.0 2.2h6.0v3.5H9.0zM9.0 18.3h6.0v3.5H9.0z" stroke-width="1.9"/><circle cx="12" cy="12" r="6.3" stroke-width="2.1"/><circle cx="12" cy="12" r="1.8" fill="#fff" stroke="none"/>',
+            "H": GLYPH_HEART,
+            "R": GLYPH_RECONNECT,
+            "S": '<path d="M7.5 3.5c-1.9 0-3 2.2-3 4.8 0 2.1 1 3.5 3 3.5s3-1.4 3-3.5c0-2.6-1.1-4.8-3-4.8zM5.5 15.2c0 1.5.9 2.3 2 2.3s2-.8 2-2.3M16.5 6.5c-1.9 0-3 2.2-3 4.8 0 2.1 1 3.5 3 3.5s3-1.4 3-3.5c0-2.6-1.1-4.8-3-4.8zM14.5 18.2c0 1.5.9 2.3 2 2.3s2-.8 2-2.3"/>',
+            "D": '<path d="M12 20.5s-5.8-5.4-5.8-10.2a5.8 5.8 0 1 1 11.6 0c0 4.8-5.8 10.2-5.8 10.2z"/><circle cx="12" cy="10.2" r="2.1" fill="#fff" stroke="none"/>',
+            "M": '<path d="M2.2 19.2L9.4 6.5l4.2 6.8 2.8-4.3 5.4 10.2z" stroke-width="2.1"/>',
+            "U": GLYPH_ASCENT,
+            "V": GLYPH_DESCENT,
+            "N": '<circle cx="12" cy="12" r="8.8" stroke-width="2.0"/><path d="M15.6 8.4l-2.2 5.2-5.0 2.0 2.0-5.0z" stroke-width="1.8"/>',
+            "G": GLYPH_GPS_TARGET,
+            "a": '<path d="M3 19.5h18M12 2.8v6.8M8.8 6.0L12 2.8l3.2 3.2"/>',
+            "z": '<path d="M3 19.5h18M12 2.8v6.8M8.8 6.4L12 9.6l3.2-3.2"/>',
+            "o": '<path d="M6.8 19.5a5.2 5.2 0 0 1 10.4 0"/>',
+        },
+    },
+    "4x4": {
+        "dir": "Garmin_HRM_4x4",
+        "face": "FourByFourIcons",
+        "px": 26,
+        "sw": 2.15,
+        "icons": {
+            "C": GLYPH_CHEST_POD,
+            "S": '<circle cx="12" cy="12" r="3.0" fill="#fff" stroke="none"/><path d="M7.5 16.5a6.4 6.4 0 0 1 0-9.0M16.5 7.5a6.4 6.4 0 0 1 0 9.0M4.5 19.5a10.6 10.6 0 0 1 0-15.0M19.5 4.5a10.6 10.6 0 0 1 0 15.0" stroke-width="2.0"/>',
+            "M": '<path d="M2.5 19.0L10.0 6.5L14.8 14.0L17.5 10.5L21.5 19.0Z" stroke-width="2.1"/>',
+            "H": GLYPH_HEART,
+            "K": GLYPH_CHECK,
+        },
+    },
+    "biofeedback": {
+        "dir": "Garmin_HRM_Breathing_Biofeedback",
+        "face": "BiofeedbackIcons",
+        "px": 26,
+        "sw": 2.15,
+        "icons": {
+            "C": GLYPH_CHEST_POD,
+            "H": GLYPH_HEART,
+            "R": GLYPH_RECONNECT,
+            "W": '<path d="M2.2 12.0C5.2 4.8 8.6 4.8 12.0 12.0C15.4 19.2 18.8 19.2 21.8 12.0" stroke-width="2.3"/>',
+            "L": '<circle cx="12" cy="12" r="8.6" stroke-width="2.0"/><circle cx="12" cy="12" r="4.0" stroke-width="2.0"/>',
+            "B": '<path d="M13.5 2.5L6.5 13.2h5.2l-1.2 8.3 7.0-10.7h-5.2z" stroke-width="2.0"/>',
+            "K": GLYPH_CHECK,
+        },
+    },
+    "mobility": {
+        "dir": "Garmin_HRM_Mobility",
+        "face": "MobilityIcons",
+        "px": 26,
+        "sw": 2.15,
+        "icons": {
+            "C": GLYPH_CHEST_POD,
+            "G": '<circle cx="12" cy="12" r="8.8" stroke-width="2.0"/><path d="M3.4 12h17.2M12 3.2a13.2 13.2 0 0 1 0 17.6M12 3.2a13.2 13.2 0 0 0 0 17.6" stroke-width="1.7"/>',
+            "H": GLYPH_HEART,
+            "R": GLYPH_RECONNECT,
+            "K": GLYPH_CHECK,
+        },
+    },
+    "cycling": {
+        "dir": "Garmin_HRM_Cycling",
+        "face": "CyclingIcons",
+        "px": 26,
+        "sw": 2.15,
+        "icons": {
+            "C": GLYPH_CHEST_POD,
+            "G": GLYPH_GPS_TARGET,
+            "H": GLYPH_HEART,
+            "U": GLYPH_ASCENT,
+            "V": GLYPH_DESCENT,
+        },
+    },
 }
 
 
 def main():
-    os.makedirs(OUT, exist_ok=True)
-    write_fnt("icons24", 26, ICONS_26, 2.15)
-    xml = [
-        "<fonts>",
-        "    <!-- Text uses Garmin native vector fonts; only 8-bit grayscale icon glyphs are bundled. -->",
-        '    <font id="F_icons24" filename="icons24.fnt" antialias="true" />',
-        "</fonts>",
-    ]
-    (OUT / "fonts.xml").write_text("\n".join(xml) + "\n", encoding="utf-8")
-    print("Generated halo-free 8-bit grayscale BMFont atlas: icons24 (26px).")
+    parser = argparse.ArgumentParser(description="Generate per-app halo-free 8-bit grayscale BMFont icon atlases.")
+    parser.add_argument(
+        "--app",
+        default="all",
+        choices=["all", "walk", "4x4", "biofeedback", "mobility", "cycling"],
+        help="Target app atlas to generate (default: all)",
+    )
+    args = parser.parse_args()
+    targets = list(APP_SPECS.keys()) if args.app == "all" else [args.app]
+    for key in targets:
+        spec = APP_SPECS[key]
+        out_dir = ROOT / spec["dir"] / "resources" / "fonts"
+        w, h, count = write_fnt(out_dir, spec["face"], "icons24", spec["px"], spec["icons"], spec["sw"])
+        print(f"[{key}] Generated {spec['dir']}/resources/fonts/icons24.{{png,fnt}} ({count} glyphs, {w}x{h}, {spec['px']}px)")
 
 
 if __name__ == "__main__":

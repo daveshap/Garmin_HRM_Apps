@@ -32,41 +32,15 @@ class BiofeedbackView extends WatchUi.View {
         View.initialize();
         mSession = session;
 
-        fHero = loadBoldFont(86, Graphics.FONT_NUMBER_HOT);
-        fBig = loadBoldFont(68, Graphics.FONT_NUMBER_MEDIUM);
-        fMed = loadBoldFont(52, Graphics.FONT_LARGE);
-        fVal = loadBoldFont(42, Graphics.FONT_MEDIUM);
-        fTitle = loadBoldFont(34, Graphics.FONT_SMALL);
-        fSub = loadBoldFont(26, Graphics.FONT_XTINY);
-        fLbl = loadBoldFont(22, Graphics.FONT_XTINY);
-        fMicro = loadRegularFont(20, Graphics.FONT_XTINY);
+        fHero = HudPrimitives.loadBoldFont(86, Graphics.FONT_NUMBER_HOT);
+        fBig = HudPrimitives.loadBoldFont(68, Graphics.FONT_NUMBER_MEDIUM);
+        fMed = HudPrimitives.loadBoldFont(52, Graphics.FONT_LARGE);
+        fVal = HudPrimitives.loadBoldFont(42, Graphics.FONT_MEDIUM);
+        fTitle = HudPrimitives.loadBoldFont(34, Graphics.FONT_SMALL);
+        fSub = HudPrimitives.loadBoldFont(26, Graphics.FONT_XTINY);
+        fLbl = HudPrimitives.loadBoldFont(22, Graphics.FONT_XTINY);
+        fMicro = HudPrimitives.loadRegFont(20, Graphics.FONT_XTINY);
         fIcons = WatchUi.loadResource(Rez.Fonts.F_icons24) as Graphics.FontType;
-    }
-
-    private function loadBoldFont(px as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            var vf = Graphics.getVectorFont({
-                :face => ["RobotoCondensedBold", "RobotoBold", "BionicBold"],
-                :size => px
-            });
-            if (vf != null) {
-                return vf as Graphics.FontType;
-            }
-        }
-        return fallback;
-    }
-
-    private function loadRegularFont(px as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            var vf = Graphics.getVectorFont({
-                :face => ["RobotoCondensedRegular", "RobotoRegular"],
-                :size => px
-            });
-            if (vf != null) {
-                return vf as Graphics.FontType;
-            }
-        }
-        return fallback;
     }
 
     public function onUpdate(dc as Dc) as Void {
@@ -117,9 +91,8 @@ class BiofeedbackView extends WatchUi.View {
         dc.clear();
 
         var nowMs = System.getTimer();
-        var orbitStep = ((nowMs & 0x7FFFFFFF) / 15000) % 4;
-        var ox = (orbitStep == 0 || orbitStep == 3) ? -3 : 3;
-        var oy = (orbitStep < 2) ? -3 : 3;
+        var ox = HudPrimitives.aodOrbitX(nowMs);
+        var oy = HudPrimitives.aodOrbitY(nowMs);
 
         var ph = mSession.phase();
         if (ph == BiofeedbackSession.PHASE_SAVED) {
@@ -312,11 +285,7 @@ class BiofeedbackView extends WatchUi.View {
         text as String,
         accent as Number
     ) as Void {
-        dc.setColor(Pal.CARD, Pal.CARD);
-        dc.fillRoundedRectangle(x, y, w, h, 16);
-        dc.setPenWidth(2);
-        dc.setColor(Pal.HAIRLINE, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(x, y, w, h, 16);
+        HudPrimitives.drawPill(dc, x, y, w, h, 16, Pal.CARD, Pal.HAIRLINE, 2);
         dc.setColor(accent, Graphics.COLOR_TRANSPARENT);
         dc.drawText(x + w / 2, y + h / 2, fLbl, text, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
@@ -325,37 +294,20 @@ class BiofeedbackView extends WatchUi.View {
 
     private function drawActiveHeader(dc as Dc, snap as Dictionary, nowMs as Number, rightBadge as String, rightCol as Number) as Void {
         // 3 page dots at y = 18
-        var curPg = mSession.page();
-        for (var i = 0; i < BiofeedbackSession.PAGE_COUNT; i++) {
-            var dx = CX + (i - 1) * 16;
-            if (i == curPg) {
-                dc.setColor(Pal.INK, Pal.INK);
-                dc.fillCircle(dx, 18, 4);
-            } else {
-                dc.setColor(Pal.MUTED, Pal.MUTED);
-                dc.fillCircle(dx, 18, 2);
-            }
-        }
+        HudPrimitives.drawPageDots(dc, CX, 18, BiofeedbackSession.PAGE_COUNT, mSession.page(), 16, 2, Pal.INK, Pal.MUTED);
 
         // Symmetric 122 + 10 + 122 = 254 px status pills at y = 34..70 (outer corner 218.5 px < 227 px)
         var connected = mSession.hrm.isConnected();
         var sCol = connected ? Pal.HRM_OK : Pal.HRM_DROP;
         var sTxt = connected ? "STRAP" : "NO HRM";
 
-        dc.setColor(Pal.CARD, Pal.CARD);
-        dc.fillRoundedRectangle(100, 34, 122, 36, 17);
-        dc.setPenWidth(2);
+        HudPrimitives.drawPill(dc, 100, 34, 122, 36, 17, Pal.CARD, sCol, 2);
         dc.setColor(sCol, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(100, 34, 122, 36, 17);
         dc.fillCircle(118, 52, 5);
         dc.setColor(connected ? Pal.INK : Pal.HRM_DROP, Graphics.COLOR_TRANSPARENT);
         dc.drawText(170, 52, fLbl, sTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
-        dc.setColor(Pal.CARD, Pal.CARD);
-        dc.fillRoundedRectangle(232, 34, 122, 36, 17);
-        dc.setPenWidth(2);
-        dc.setColor(Pal.HAIRLINE, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(232, 34, 122, 36, 17);
+        HudPrimitives.drawPill(dc, 232, 34, 122, 36, 17, Pal.CARD, Pal.HAIRLINE, 2);
         dc.setColor(rightCol, Graphics.COLOR_TRANSPARENT);
         dc.drawText(293, 52, fLbl, rightBadge, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
@@ -813,11 +765,8 @@ class BiofeedbackView extends WatchUi.View {
         var prompt = mSession.isPausePromptPending();
         var w = prompt ? 256 : 180;
         var x = CX - (w / 2);
-        dc.setColor(Pal.BG, Pal.BG);
-        dc.fillRoundedRectangle(x, 194, w, 56, 22);
-        dc.setPenWidth(3);
+        HudPrimitives.drawPill(dc, x, 194, w, 56, 22, Pal.BG, Pal.HOLD, 3);
         dc.setColor(Pal.HOLD, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(x, 194, w, 56, 22);
         dc.drawText(CX, 222, prompt ? fSub : fTitle, prompt ? "STILL EXERCISING?" : "PAUSED", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
@@ -828,16 +777,7 @@ class BiofeedbackView extends WatchUi.View {
         var sp = mSession.summaryPage();
 
         // 3 summary dots at y = 22
-        for (var i = 0; i < BiofeedbackSession.SUMMARY_PAGE_COUNT; i++) {
-            var dx = CX + (i - 1) * 16;
-            if (i == sp) {
-                dc.setColor(Pal.HRM_OK, Pal.HRM_OK);
-                dc.fillCircle(dx, 22, 4);
-            } else {
-                dc.setColor(Pal.MUTED, Pal.MUTED);
-                dc.fillCircle(dx, 22, 2);
-            }
-        }
+        HudPrimitives.drawPageDots(dc, CX, 22, BiofeedbackSession.SUMMARY_PAGE_COUNT, sp, 16, 2, Pal.HRM_OK, Pal.MUTED);
 
         var proto = (sum.hasKey(:protocol)) ? (sum[:protocol] as Number) : BreathProtocol.PROTO_RESONANCE;
 

@@ -59,3 +59,30 @@ function testSharedDfaZone1RsaGuardNullBrAndPauseFreeze(logger as Test.Logger) a
 
     return true;
 }
+
+(:test)
+function testSharedStaminaWidgetsColorsAndBannerCopy(logger as Test.Logger) as Boolean {
+    Test.assertEqual(StaminaWidgets.staminaColor(80, 1, 2, 3), 1);
+    Test.assertEqual(StaminaWidgets.staminaColor(40, 1, 2, 3), 2);
+    Test.assertEqual(StaminaWidgets.staminaColor(10, 1, 2, 3), 3);
+
+    Test.assertEqual(StaminaWidgets.strainColor(20, 1, 2, 3), 1);
+    Test.assertEqual(StaminaWidgets.strainColor(60, 1, 2, 3), 2);
+    Test.assertEqual(StaminaWidgets.strainColor(90, 1, 2, 3), 3);
+
+    Test.assertEqual(StaminaWidgets.dfaColor(0.80f, 1, 2, 3), 1);
+    Test.assertEqual(StaminaWidgets.dfaColor(0.62f, 1, 2, 3), 2);
+    Test.assertEqual(StaminaWidgets.dfaColor(0.42f, 1, 2, 3), 3);
+
+    Test.assertEqual(StaminaWidgets.brColor(22, 1, 2, 3), 1);
+    Test.assertEqual(StaminaWidgets.brColor(34, 1, 2, 3), 2);
+    Test.assertEqual(StaminaWidgets.brColor(44, 1, 2, 3), 3);
+
+    Test.assert(StaminaWidgets.staminaBannerText(false, DfaStaminaEngine.STAM_CRUISE, 80, 90, "CLIMB SURGE").equals("STRAP REQUIRED"));
+    Test.assert(StaminaWidgets.staminaBannerText(true, DfaStaminaEngine.STAM_WALL, 12, 90, "CLIMB SURGE").equals("REDLINE · WALL"));
+    Test.assert(StaminaWidgets.staminaBannerText(true, DfaStaminaEngine.STAM_DRIFT, 40, 90, "CLIMB SURGE").equals("TEMPO · HEAVY"));
+    Test.assert(StaminaWidgets.staminaBannerText(true, DfaStaminaEngine.STAM_SURGE, 50, 90, "CLIMB SURGE").equals("CLIMB SURGE"));
+    Test.assert(StaminaWidgets.staminaBannerText(true, DfaStaminaEngine.STAM_CRUISE, 84, 90, "CLIMB SURGE").equals("ALL-DAY CRUISE"));
+    Test.assert(StaminaWidgets.staminaBannerText(true, DfaStaminaEngine.STAM_SYNCING, null, 45, "CLIMB SURGE").equals("SYNC R-R · 45/90"));
+    return true;
+}

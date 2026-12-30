@@ -24,6 +24,7 @@ class WalkHikeView extends WatchUi.View {
     private const CX = 227;
 
     private var mSession as WorkoutSession;
+    private var mSummaryRenderer as WalkHikeSummaryRenderer;
 
     // Oversized FR965 RobotoCondensedBold / Regular vector font table (0.815x cell-height ratio)
     private var fB134 as Graphics.FontType = Graphics.FONT_NUMBER_THAI_HOT;
@@ -41,46 +42,22 @@ class WalkHikeView extends WatchUi.View {
     public function initialize(session as WorkoutSession) {
         View.initialize();
         mSession = session;
-    }
-
-    private function loadBoldFont(size as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            var vf = Graphics.getVectorFont({
-                :face => ["RobotoCondensedBold", "RobotoCondensedRegular", "RobotoRegular"],
-                :size => size
-            });
-            if (vf != null) {
-                return vf;
-            }
-        }
-        return fallback;
-    }
-
-    private function loadRegFont(size as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            var vf = Graphics.getVectorFont({
-                :face => ["RobotoCondensedRegular", "RobotoRegular"],
-                :size => size
-            });
-            if (vf != null) {
-                return vf;
-            }
-        }
-        return fallback;
+        mSummaryRenderer = new WalkHikeSummaryRenderer(session);
     }
 
     public function onLayout(dc as Graphics.Dc) as Void {
-        fB134 = loadBoldFont(134, Graphics.FONT_NUMBER_THAI_HOT);
-        fB112 = loadBoldFont(112, Graphics.FONT_NUMBER_THAI_HOT);
-        fB96  = loadBoldFont(96,  Graphics.FONT_NUMBER_HOT);
-        fB76  = loadBoldFont(76,  Graphics.FONT_NUMBER_MEDIUM);
-        fB56  = loadBoldFont(56,  Graphics.FONT_NUMBER_MILD);
-        fB44  = loadBoldFont(44,  Graphics.FONT_LARGE);
-        fB38  = loadBoldFont(38,  Graphics.FONT_LARGE);
-        fB28  = loadBoldFont(28,  Graphics.FONT_MEDIUM);
-        fB24  = loadBoldFont(24,  Graphics.FONT_SMALL);
-        fR23  = loadRegFont(23,   Graphics.FONT_SMALL);
+        fB134 = HudPrimitives.loadBoldFont(134, Graphics.FONT_NUMBER_THAI_HOT);
+        fB112 = HudPrimitives.loadBoldFont(112, Graphics.FONT_NUMBER_THAI_HOT);
+        fB96  = HudPrimitives.loadBoldFont(96,  Graphics.FONT_NUMBER_HOT);
+        fB76  = HudPrimitives.loadBoldFont(76,  Graphics.FONT_NUMBER_MEDIUM);
+        fB56  = HudPrimitives.loadBoldFont(56,  Graphics.FONT_NUMBER_MILD);
+        fB44  = HudPrimitives.loadBoldFont(44,  Graphics.FONT_LARGE);
+        fB38  = HudPrimitives.loadBoldFont(38,  Graphics.FONT_LARGE);
+        fB28  = HudPrimitives.loadBoldFont(28,  Graphics.FONT_MEDIUM);
+        fB24  = HudPrimitives.loadBoldFont(24,  Graphics.FONT_SMALL);
+        fR23  = HudPrimitives.loadRegFont(23,   Graphics.FONT_SMALL);
         fIcons = WatchUi.loadResource(Rez.Fonts.F_icons24) as WatchUi.FontResource;
+        mSummaryRenderer.bindFonts(fB112, fB96, fB76, fB56, fB44, fB38, fB28, fB24, fR23, fIcons);
     }
 
     public function onUpdate(dc as Graphics.Dc) as Void {
@@ -163,9 +140,8 @@ class WalkHikeView extends WatchUi.View {
         is24Hour as Boolean
     ) as Void {
         var mins = localClockMins();
-        var orbit = mins % 4;
-        var ox = (orbit == 0 || orbit == 3) ? -3 : 3;
-        var oy = (orbit < 2) ? -3 : 3;
+        var ox = HudPrimitives.aodMinuteOrbitX(mins);
+        var oy = HudPrimitives.aodMinuteOrbitY(mins);
         var cx = CX + ox;
         var clkStr = Fmt.clock(mins, is24Hour);
 
@@ -272,14 +248,7 @@ class WalkHikeView extends WatchUi.View {
     // ------------------------------------------------------------------ Helpers
 
     private function drawIcon(dc as Graphics.Dc, x as Number, yCenter as Number, glyph as String, color as Number) as Void {
-        if (fIcons == null) {
-            return;
-        }
-        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(
-            x, yCenter, fIcons as WatchUi.FontResource, glyph,
-            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
-        );
+        HudPrimitives.drawIcon(dc, fIcons, x, yCenter, glyph, color);
     }
 
     private function drawPill(
@@ -287,21 +256,11 @@ class WalkHikeView extends WatchUi.View {
         x as Number, y as Number, w as Number, h as Number, r as Number,
         fillCol as Number, borderCol as Number, borderW as Number
     ) as Void {
-        dc.setColor(fillCol, Graphics.COLOR_TRANSPARENT);
-        dc.fillRoundedRectangle(x, y, w, h, r);
-        if (borderW > 0) {
-            dc.setPenWidth(borderW);
-            dc.setColor(borderCol, Graphics.COLOR_TRANSPARENT);
-            dc.drawRoundedRectangle(x, y, w, h, r);
-            dc.setPenWidth(1);
-        }
+        HudPrimitives.drawPill(dc, x, y, w, h, r, fillCol, borderCol, borderW);
     }
 
     private function drawHDivider(dc as Graphics.Dc, y as Number, halfSpan as Number) as Void {
-        dc.setPenWidth(2);
-        dc.setColor(Pal.TRACK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(CX - halfSpan, y, CX + halfSpan, y);
-        dc.setPenWidth(1);
+        HudPrimitives.drawHDivider(dc, CX, y, halfSpan, Pal.TRACK);
     }
 
     private function localClockMins() as Number {
@@ -311,38 +270,17 @@ class WalkHikeView extends WatchUi.View {
 
     // Picks largest bold font from [fB76, fB56, fB44] that fits strictly within maxPx.
     private function fitSplitFont(dc as Graphics.Dc, text as String, maxPx as Number) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(text, fB76) <= maxPx) {
-            return fB76;
-        }
-        if (dc.getTextWidthInPixels(text, fB56) <= maxPx) {
-            return fB56;
-        }
-        return fB44;
+        return HudPrimitives.fitFont3(dc, text, maxPx, fB76, fB56, fB44);
     }
 
     // Picks largest bold font from [fB56, fB44, fB38, fB28] that fits strictly within maxPx.
     private function fitCompactFont(dc as Graphics.Dc, text as String, maxPx as Number) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(text, fB56) <= maxPx) {
-            return fB56;
-        }
-        if (dc.getTextWidthInPixels(text, fB44) <= maxPx) {
-            return fB44;
-        }
-        if (dc.getTextWidthInPixels(text, fB38) <= maxPx) {
-            return fB38;
-        }
-        return fB28;
+        return HudPrimitives.fitFont4(dc, text, maxPx, fB56, fB44, fB38, fB28);
     }
 
     // Picks largest bold font from [fB44, fB38, fB28] for 3-column horizontal telemetry decks.
     private function fitDeckFont(dc as Graphics.Dc, text as String, maxPx as Number) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(text, fB44) <= maxPx) {
-            return fB44;
-        }
-        if (dc.getTextWidthInPixels(text, fB38) <= maxPx) {
-            return fB38;
-        }
-        return fB28;
+        return HudPrimitives.fitFont3(dc, text, maxPx, fB44, fB38, fB28);
     }
 
     // ------------------------------------------------------------------ View 0: Pre-Start Lobby
@@ -513,14 +451,8 @@ class WalkHikeView extends WatchUi.View {
 
         // Dynamic streamlined page indicator dots (4 in Walk, 5 in Hike, 7 if Nav & Sunset enabled)
         var pageTotal = mSession.activePageCount();
-        var curPage = mSession.page();
-        var midDot = (pageTotal - 1).toFloat() * 0.5f;
-        var dotStep = (pageTotal > 6) ? 12.0f : 15.0f;
-        for (var p = 0; p < pageTotal; p++) {
-            var dx = CX + Fmt.round((p.toFloat() - midDot) * dotStep);
-            dc.setColor((p == curPage) ? Pal.INK : 0x3E4656, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(dx, 17, (p == curPage) ? 4 : 3);
-        }
+        var dotStep = (pageTotal > 6) ? 12 : 15;
+        HudPrimitives.drawPageDots(dc, CX, 17, pageTotal, mSession.page(), dotStep, 3, Pal.INK, 0x3E4656);
 
         // Symmetrically centered equal-width [ STRAP ] and [ GPS ] tiles around CX = 227:
         // Both pills are 122px wide with a 10px center gap right on CX = 227 (aligning directly
@@ -725,10 +657,7 @@ class WalkHikeView extends WatchUi.View {
         var chartAvgHr = mSession.averageHeartRateValue();
         if (chartAvgHr > lo && chartAvgHr < hi) {
             var ay = yBot - Fmt.round(((chartAvgHr - lo).toFloat() / (hi - lo).toFloat()) * plotH.toFloat());
-            dc.setColor(0x3B4D66, Graphics.COLOR_TRANSPARENT);
-            for (var dx = x0 + padLeft; dx < x0 + padLeft + plotW - 5; dx += 10) {
-                dc.drawLine(dx, ay, dx + 5, ay);
-            }
+            HudPrimitives.drawDashedHLine(dc, x0 + padLeft, x0 + padLeft + plotW, ay, 5, 10, 0x3B4D66);
         }
 
         // Position maxV and minV labels at their exact plotted Y coordinates (+3px optical digit cap-center)
@@ -741,13 +670,9 @@ class WalkHikeView extends WatchUi.View {
             yMinLbl = y0 + h - 18;
         }
 
-        var maxTxt = maxV.format("%d");
-        var minTxt = minV.format("%d");
         var rightEdgeX = x0 + w - 10;
-        dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(rightEdgeX - dc.getTextWidthInPixels(maxTxt, fB24), yMaxLbl, fB24, maxTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(Pal.DIM, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(rightEdgeX - dc.getTextWidthInPixels(minTxt, fB24), yMinLbl, fB24, minTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        HudPrimitives.drawRightText(dc, rightEdgeX, yMaxLbl, fB24, maxV.format("%d"), Pal.INK);
+        HudPrimitives.drawRightText(dc, rightEdgeX, yMinLbl, fB24, minV.format("%d"), Pal.DIM);
 
         var totalPts = hasLive ? (n + 1) : n;
         var denom = (totalPts > 1) ? (totalPts - 1).toFloat() : 1.0f;
@@ -788,11 +713,7 @@ class WalkHikeView extends WatchUi.View {
         dc.setPenWidth(1);
 
         if (lastX >= 0) {
-            // Draw live beacon dot directly onto the continuous curve tip (no black hole erasing the line!)
-            dc.setColor(lastCol, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(lastX, lastY, 6);
-            dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(lastX, lastY, 2);
+            HudPrimitives.drawLiveDot(dc, lastX, lastY, lastCol, Pal.INK);
         }
     }
 
@@ -916,33 +837,15 @@ class WalkHikeView extends WatchUi.View {
     // ------------------------------------------------------------------ Page 4: Video-Game Stamina / RPM Overexertion Gauge
 
     private function fitStaminaBannerFont(dc as Graphics.Dc, txt as String, maxPx as Number) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(txt, fB38) <= maxPx) {
-            return fB38;
-        }
-        if (dc.getTextWidthInPixels(txt, fB28) <= maxPx) {
-            return fB28;
-        }
-        return fB24;
+        return HudPrimitives.fitFont3(dc, txt, maxPx, fB38, fB28, fB24);
     }
 
     private function staminaAccentForPct(stamPct as Number) as Number {
-        if (stamPct >= 55) {
-            return Pal.HRM_OK;
-        }
-        if (stamPct >= 22) {
-            return Pal.HRM_SEARCH;
-        }
-        return Pal.HRM_DROP;
+        return StaminaWidgets.staminaColor(stamPct, Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP);
     }
 
     private function strainAccentForPct(strPct as Number) as Number {
-        if (strPct < 45) {
-            return Pal.HRM_OK;
-        }
-        if (strPct < 82) {
-            return Pal.HRM_SEARCH;
-        }
-        return Pal.HRM_DROP;
+        return StaminaWidgets.strainColor(strPct, Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP);
     }
 
     private function drawPageStamina(dc as Graphics.Dc) as Void {
@@ -952,35 +855,14 @@ class WalkHikeView extends WatchUi.View {
         var a1 = strapOk ? ce.dfaAlpha1() : null;
         var br = strapOk ? ce.breathingRateBrpm() : null;
         var stState = ce.staminaState();
+        var warmupBeats = strapOk ? ce.dfaWindowBeats() : 0;
 
         // 1. 4-State Cardiopulmonary Wall Detector Banner (y = 104)
-        var bannerTxt = "STRAP REQUIRED";
-        var bannerCol = Pal.HRM_DROP;
-        if (strapOk) {
-            if (stState == DfaStaminaEngine.STAM_WALL) {
-                bannerTxt = "REDLINE · WALL";
-                bannerCol = Pal.HRM_DROP;
-            } else if (stState == DfaStaminaEngine.STAM_DRIFT) {
-                bannerTxt = "TEMPO · HEAVY";
-                bannerCol = 0xFF9422;
-            } else if (stState == DfaStaminaEngine.STAM_SURGE) {
-                bannerTxt = (mSession.mode() == WorkoutSession.MODE_HIKE) ? "CLIMB SURGE" : "PACE SURGE";
-                bannerCol = Pal.HRM_SEARCH;
-            } else if (stState == DfaStaminaEngine.STAM_CRUISE && stam != null) {
-                bannerTxt = "ALL-DAY CRUISE";
-                bannerCol = Pal.HRM_OK;
-            } else if (stState == DfaStaminaEngine.STAM_NOISY) {
-                bannerTxt = "SIGNAL NOISY";
-                bannerCol = Pal.HRM_SEARCH;
-            } else {
-                var synced = ce.dfaWindowBeats();
-                if (synced > DfaStaminaEngine.DFA_MIN_BEATS) {
-                    synced = DfaStaminaEngine.DFA_MIN_BEATS;
-                }
-                bannerTxt = "SYNC R-R · " + synced.format("%d") + "/" + DfaStaminaEngine.DFA_MIN_BEATS.format("%d");
-                bannerCol = Pal.SKY;
-            }
-        }
+        var surgeLbl = (mSession.mode() == WorkoutSession.MODE_HIKE) ? "CLIMB SURGE" : "PACE SURGE";
+        var bannerTxt = StaminaWidgets.staminaBannerText(strapOk, stState, stam, warmupBeats, surgeLbl);
+        var bannerCol = StaminaWidgets.staminaBannerColor(
+            strapOk, stState, stam, Pal.HRM_OK, Pal.HRM_SEARCH, 0xFF9422, Pal.HRM_DROP, Pal.SKY
+        );
 
         dc.setColor(bannerCol, Graphics.COLOR_TRANSPARENT);
         dc.drawText(
@@ -993,9 +875,7 @@ class WalkHikeView extends WatchUi.View {
         var stamVal = hasStam ? (stam as Number) : 0;
         var heroCol = hasStam ? staminaAccentForPct(stamVal) : Pal.SUBTLE;
         var numStr = hasStam ? stamVal.format("%d") : "--";
-        var numFont = hasStam
-            ? ((dc.getTextWidthInPixels(numStr, fB112) <= 230) ? fB112 : fB96)
-            : fB96;
+        var numFont = hasStam ? HudPrimitives.fitFont2(dc, numStr, 230, fB112, fB96) : fB96;
         var numW = dc.getTextWidthInPixels(numStr, numFont);
         var pctW = dc.getTextWidthInPixels("%", fB38);
         var tagW = dc.getTextWidthInPixels("STAM", fB24);
@@ -1010,21 +890,21 @@ class WalkHikeView extends WatchUi.View {
         dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
         dc.drawText(startX + numW + lockGap, 184, fB24, "STAM", Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
 
-        // 3. 12-Segment Video-Game Stamina / RPM Armor Bar (x = 60..393, y = 224..246, 12 x 25px + 11 x 3px = 333px)
-        drawSegmentedStaminaBar(dc, 60, 224, stam, strapOk ? ce.dfaWindowBeats() : 0);
+        // 3. 12-Segment Video-Game Stamina / RPM Armor Bar (x = 60..393, y = 224..246)
+        StaminaWidgets.drawSegmentedStaminaBar(
+            dc, 60, 224, stam, warmupBeats,
+            Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP, 0x131B26, 0x253244, Pal.INK
+        );
 
         // 4. Lower 2-Column Physiological Engine Split: DFA A1 (Autonomic) | BR / MIN (Central Command)
-        dc.setPenWidth(2);
-        dc.setColor(Pal.TRACK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(CX, 266, CX, 384);
-        dc.setPenWidth(1);
+        HudPrimitives.drawVDivider(dc, CX, 266, 384, Pal.TRACK);
 
         var a1Str = "--";
         var a1Col = Pal.SUBTLE;
         if (a1 != null) {
             var av = a1 as Float;
             a1Str = av.format("%.2f");
-            a1Col = (av >= 0.75f) ? Pal.HRM_OK : ((av >= 0.50f) ? Pal.HRM_SEARCH : Pal.HRM_DROP);
+            a1Col = StaminaWidgets.dfaColor(av, Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP);
         }
 
         var brStr = "--";
@@ -1032,7 +912,7 @@ class WalkHikeView extends WatchUi.View {
         if (br != null && (br as Number) > 0) {
             var bv = br as Number;
             brStr = bv.format("%d");
-            brCol = (bv <= 28) ? Pal.HRM_OK : ((bv <= 39) ? Pal.HRM_SEARCH : Pal.HRM_DROP);
+            brCol = StaminaWidgets.brColor(bv, Pal.HRM_OK, Pal.HRM_SEARCH, Pal.HRM_DROP);
         }
 
         dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
@@ -1044,60 +924,6 @@ class WalkHikeView extends WatchUi.View {
         dc.drawText(320, 280, fB24, "BR / MIN", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         dc.setColor(brCol, Graphics.COLOR_TRANSPARENT);
         dc.drawText(320, 338, fitSplitFont(dc, brStr, 150), brStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-    }
-
-    private function drawSegmentedStaminaBar(
-        dc as Graphics.Dc,
-        x0 as Number,
-        y0 as Number,
-        stamPct as Number?,
-        warmupBeats as Number
-    ) as Void {
-        var segCount = 12;
-        var segW = 25;
-        var segH = 22;
-        var gap = 3;
-
-        var litCount = 0;
-        var fillCol = 0x1A5E82;
-        if (stamPct != null) {
-            var sv = stamPct as Number;
-            fillCol = staminaAccentForPct(sv);
-            if (sv <= 0) {
-                litCount = 0;
-            } else {
-                litCount = ((sv * segCount + 50) / 100).toNumber();
-                if (litCount < 1) { litCount = 1; }
-                if (litCount > segCount) { litCount = segCount; }
-            }
-        } else if (warmupBeats > 0) {
-            litCount = ((warmupBeats * segCount) / DfaStaminaEngine.DFA_MIN_BEATS).toNumber();
-            if (litCount > segCount) { litCount = segCount; }
-        }
-
-        for (var i = 0; i < segCount; i++) {
-            var bx = x0 + i * (segW + gap);
-            if (i < litCount) {
-                dc.setColor(fillCol, Graphics.COLOR_TRANSPARENT);
-                dc.fillRoundedRectangle(bx, y0, segW, segH, 5);
-            } else {
-                dc.setColor(0x131B26, Graphics.COLOR_TRANSPARENT);
-                dc.fillRoundedRectangle(bx, y0, segW, segH, 5);
-                dc.setPenWidth(1);
-                dc.setColor(0x253244, Graphics.COLOR_TRANSPARENT);
-                dc.drawRoundedRectangle(bx, y0, segW, segH, 5);
-            }
-        }
-
-        // Crisp VT2 (~25% left redline gate after seg 3) and VT1 (~58% aerobic gate after seg 7) ticks
-        var vt2X = x0 + 3 * (segW + gap) - 2;
-        var vt1X = x0 + 7 * (segW + gap) - 2;
-        dc.setPenWidth(2);
-        dc.setColor(Pal.HRM_DROP, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(vt2X, y0 - 4, vt2X, y0 + segH + 4);
-        dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(vt1X, y0 - 4, vt1X, y0 + segH + 4);
-        dc.setPenWidth(1);
     }
 
     // ------------------------------------------------------------------ Page 5: Climb & Strain Correlation (Hike Core)
@@ -1156,10 +982,8 @@ class WalkHikeView extends WatchUi.View {
         var strapOk = mSession.hrm.isConnected();
         var liveStrain = strapOk ? mSession.cardio.strainPct() : null;
         var strainHdr = (liveStrain != null) ? ("STRAIN " + (liveStrain as Number).format("%d") + "%") : "STRAIN --";
-        var strainCol = (liveStrain != null) ? strainAccentForPct(liveStrain as Number) : Pal.CORAL;
-        var shW = dc.getTextWidthInPixels(strainHdr, fB24);
-        dc.setColor((liveStrain != null) ? strainCol : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(x0 + w - 14 - shW, y0 + 18, fB24, strainHdr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        var strainCol = (liveStrain != null) ? strainAccentForPct(liveStrain as Number) : Pal.SUBTLE;
+        HudPrimitives.drawRightText(dc, x0 + w - 14, y0 + 18, fB24, strainHdr, strainCol);
 
         var plotX = x0 + 14;
         var plotTop = y0 + 36;
@@ -1228,13 +1052,8 @@ class WalkHikeView extends WatchUi.View {
         // Layer 2: Fixed [0..100%] VT1 (45% strain) & Redline Wall (82% strain) Dashed Reference Guides
         var yVt1 = yBot - Fmt.round(0.45f * plotH.toFloat());
         var yWall = yBot - Fmt.round(0.82f * plotH.toFloat());
-        dc.setPenWidth(1);
-        for (var dx = plotX; dx < plotX + plotW - 6; dx += 12) {
-            dc.setColor(0x274038, Graphics.COLOR_TRANSPARENT);
-            dc.drawLine(dx, yVt1, dx + 5, yVt1);
-            dc.setColor(0x4A1D26, Graphics.COLOR_TRANSPARENT);
-            dc.drawLine(dx, yWall, dx + 5, yWall);
-        }
+        HudPrimitives.drawDashedHLine(dc, plotX, plotX + plotW, yVt1, 5, 12, 0x274038);
+        HudPrimitives.drawDashedHLine(dc, plotX, plotX + plotW, yWall, 5, 12, 0x4A1D26);
 
         // Layer 3: Foreground Color-Graded Rising Strain Time-Series (0..100% absolute scale)
         if (hasStrain) {
@@ -1274,10 +1093,7 @@ class WalkHikeView extends WatchUi.View {
             dc.setPenWidth(1);
 
             if (lastSx >= 0) {
-                dc.setColor(lastSCol, Graphics.COLOR_TRANSPARENT);
-                dc.fillCircle(lastSx, lastSy, 6);
-                dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-                dc.fillCircle(lastSx, lastSy, 2);
+                HudPrimitives.drawLiveDot(dc, lastSx, lastSy, lastSCol, Pal.INK);
             }
         }
     }
@@ -1468,400 +1284,6 @@ class WalkHikeView extends WatchUi.View {
     }
 
     private function drawSavedSummary(dc as Graphics.Dc, isMetricDist as Boolean, isMetricElev as Boolean) as Void {
-        var sum = mSession.savedSummary();
-        var sp = mSession.summaryPage();
-        var isHike = (mSession.mode() == WorkoutSession.MODE_HIKE);
-
-        // 3 Bespoke Zero-Guesswork Native Garmin Debrief Pages (100% real .FIT & Firstbeat fields only)
-        var titleTxt = mSession.modeName() + " SAVED";
-        var pageAccent = isHike ? Pal.SKY : Pal.MINT;
-        if (sp == WorkoutSession.SUMMARY_EFFORT) {
-            titleTxt = "TRAINING EFFECT";
-            pageAccent = Pal.SKY;
-        } else if (sp == WorkoutSession.SUMMARY_CARDIO_ELEV) {
-            titleTxt = "HEART & CLIMB";
-            pageAccent = Pal.CORAL;
-        }
-
-        // 1. Top 3-Page Carousel Indicator (elongated signature pill on active page, muted dots on inactive)
-        var totalIndW = 16 + 2 * 6 + 2 * 10; // 48 px total centered around CX = 227
-        var curX = CX - (totalIndW / 2).toNumber();
-        for (var i = 0; i < WorkoutSession.SUMMARY_PAGE_COUNT; i++) {
-            if (i == sp) {
-                dc.setColor(pageAccent, Graphics.COLOR_TRANSPARENT);
-                dc.fillRoundedRectangle(curX, 15, 16, 6, 3);
-                curX += 16 + 10;
-            } else {
-                dc.setColor(0x4A5568, Graphics.COLOR_TRANSPARENT);
-                dc.fillCircle(curX + 3, 18, 3);
-                curX += 6 + 10;
-            }
-        }
-
-        // 2. Clean Un-Boxed Avionics Page Header (y = 44, subtle rule at y = 65 — never a capsule competing with DONE)
-        dc.setColor(pageAccent, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(CX, 44, fB28, titleTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        drawHDivider(dc, 65, 136);
-
-        // 3. Three Visually Distinctive Native Garmin Debrief Views (y = 74..362)
-        if (sp == WorkoutSession.SUMMARY_TOTALS) {
-            drawSavedPageTotals(dc, sum, isMetricDist, pageAccent);
-        } else if (sp == WorkoutSession.SUMMARY_EFFORT) {
-            drawSavedPageEffortAndRecovery(dc, sum);
-        } else {
-            drawSavedPageCardioAndClimb(dc, sum, isMetricElev);
-        }
-
-        // 4. Sole Bordered Interactive Control: Bottom [ DONE ] Pill (y = 380..422)
-        drawPill(dc, CX - 78, 380, 156, 42, 21, 0x102A45, Pal.SKY, 2);
-        dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(CX, 401, fB28, "DONE", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-    }
-
-    // AAR Page 1/3: Hero Monument Distance + 3-Bay Horizontal Mission Deck (TIME | PACE | STEPS)
-    private function drawSavedPageTotals(
-        dc as Graphics.Dc,
-        sum as Dictionary,
-        isMetricDist as Boolean,
-        modeAccent as Number
-    ) as Void {
-        var rawDist = sum[:distM];
-        var hasDist = (rawDist != null && (rawDist as Float) >= 0.0f);
-        var distStr = hasDist ? Fmt.distance(rawDist as Float, isMetricDist) : "--";
-        var distUnit = isMetricDist ? "KM" : "MI";
-        var heroFont = (dc.getTextWidthInPixels(distStr, fB112) <= 250) ? fB112 : fB96;
-        var dW = dc.getTextWidthInPixels(distStr, heroFont);
-        var uW = dc.getTextWidthInPixels(distUnit, fB38);
-        var gap = 12;
-        var startX = CX - ((dW + gap + uW) / 2).toNumber();
-
-        dc.setColor(hasDist ? Pal.INK : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(startX, 146, heroFont, distStr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(modeAccent, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(startX + dW + gap, 166, fB38, distUnit, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        drawHDivider(dc, 226, 176);
-
-        // 3-Bay Horizontal Instrument Deck (x = 100 | x = 227 | x = 354, dividers at x = 163 & x = 291)
-        dc.setPenWidth(2);
-        dc.setColor(Pal.TRACK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(163, 242, 163, 348);
-        dc.drawLine(291, 242, 291, 348);
-        dc.setPenWidth(1);
-
-        var timeStr = Fmt.timerHMS(sum[:timerMs] as Number);
-        var paceStr = Fmt.pace(sum[:avgSpd] as Float, isMetricDist);
-        var rawSteps = sum[:steps];
-        var hasSteps = (rawSteps != null && (rawSteps as Number) >= 0);
-        var stepsStr = hasSteps ? Fmt.thousands(rawSteps as Number) : "--";
-
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(100, 256, fB24, "TIME", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(227, 256, fB24, "PACE", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(354, 256, fB24, "STEPS", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(100, 312, fitDeckFont(dc, timeStr, 110), timeStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(paceStr.equals("--:--") ? Pal.SUBTLE : Pal.INK, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(227, 312, fitDeckFont(dc, paceStr, 110), paceStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(hasSteps ? Pal.DIM : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(354, 312, fitDeckFont(dc, stepsStr, 110), stepsStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-    }
-
-    // AAR Page 2/3: Native Garmin Firstbeat Aerobic Training Effect (0..5 Ruler) + Spacious 2-Column (RECOVERY | CALORIES)
-    private function drawSavedPageEffortAndRecovery(dc as Graphics.Dc, sum as Dictionary) as Void {
-        var te = sum[:te] as Float;
-        var recHrs = sum[:recHrs] as Number;
-        var kcal = sum[:calories] as Number;
-
-        var hasTe = (te >= 0.0f);
-        var teCol = Pal.SUBTLE;
-        if (hasTe) {
-            if (te < 1.0f) {
-                teCol = Pal.Z0;
-            } else if (te < 2.0f) {
-                teCol = Pal.SKY;
-            } else if (te < 3.0f) {
-                teCol = Pal.MINT;
-            } else if (te < 4.0f) {
-                teCol = Pal.GOLD;
-            } else {
-                teCol = Pal.CORAL;
-            }
-        }
-
-        // 1. Upper Hero: Native Garmin Firstbeat Aerobic Training Effect ("1.6 AEROBIC / MINOR")
-        var teStr = hasTe ? te.format("%.1f") : "--";
-        var verdictStr = WorkoutSession.teBenefitLabel(te);
-        var numW = dc.getTextWidthInPixels(teStr, fB76);
-        var tagW1 = dc.getTextWidthInPixels("AEROBIC", fB24);
-        var tagW2 = dc.getTextWidthInPixels(verdictStr, fB28);
-        var rightColW = (tagW1 > tagW2) ? tagW1 : tagW2;
-        var gap = 18;
-        var startX = CX - ((numW + gap + rightColW) / 2).toNumber();
-
-        dc.setColor(teCol, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(startX, 112, fB76, teStr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(startX + numW + gap, 98, fB24, "AEROBIC", Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(teCol, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(startX + numW + gap, 126, fB28, verdictStr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        // 5-Segment Continuous 0..5 Aerobic Ruler with exact boundary edge ticks ("0  1  2  3  4  5")
-        var segCols = [Pal.Z0, Pal.SKY, Pal.MINT, Pal.GOLD, Pal.CORAL] as Array<Number>;
-        var barStartX = 67;
-        var segW = 60;
-        var segGap = 5;
-        var barY = 164;
-        var barH = 14;
-        var clampedTe = 0.0f;
-        if (hasTe) {
-            clampedTe = te;
-            if (clampedTe < 0.0f) { clampedTe = 0.0f; }
-            if (clampedTe > 5.0f) { clampedTe = 5.0f; }
-        }
-
-        var bugX = barStartX;
-        for (var s = 0; s < 5; s++) {
-            var sx = barStartX + s * (segW + segGap);
-            dc.setColor(0x1A2230, Graphics.COLOR_TRANSPARENT);
-            dc.fillRoundedRectangle(sx, barY, segW, barH, 5);
-
-            if (hasTe && clampedTe > s.toFloat()) {
-                var segFrac = clampedTe - s.toFloat();
-                if (segFrac > 1.0f) { segFrac = 1.0f; }
-                var fillW = Fmt.round(segFrac * segW.toFloat());
-                if (fillW >= 6) {
-                    dc.setColor(segCols[s], Graphics.COLOR_TRANSPARENT);
-                    dc.fillRoundedRectangle(sx, barY, fillW, barH, 5);
-                } else if (fillW > 0) {
-                    dc.setColor(segCols[s], Graphics.COLOR_TRANSPARENT);
-                    dc.fillRectangle(sx, barY + 2, fillW, barH - 4);
-                }
-                if (clampedTe <= (s + 1).toFloat()) {
-                    bugX = sx + fillW;
-                }
-            }
-        }
-        if (hasTe && clampedTe >= 5.0f) {
-            bugX = barStartX + 4 * (segW + segGap) + segW;
-        }
-
-        for (var b = 0; b <= 5; b++) {
-            var tickX = (b == 0)
-                ? barStartX
-                : ((b == 5)
-                    ? (barStartX + 4 * (segW + segGap) + segW)
-                    : (barStartX + b * (segW + segGap) - 3));
-            dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(tickX, 196, fR23, b.format("%d"), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        }
-
-        if (hasTe) {
-            dc.setColor(Pal.BG, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(bugX, barY + 7, 9);
-            dc.setColor(teCol, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(bugX, barY + 7, 7);
-            dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(bugX, barY + 7, 3);
-        }
-
-        drawHDivider(dc, 224, 176);
-
-        // 2. Spacious 2-Column Native Garmin Deck: RECOVERY (ActivityMonitor.timeToRecovery) | CALORIES (Activity.Info.calories)
-        dc.setPenWidth(2);
-        dc.setColor(Pal.TRACK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(CX, 240, CX, 348);
-        dc.setPenWidth(1);
-
-        var recStr = (recHrs >= 0) ? (recHrs.format("%d") + "h") : "--";
-        var kcalStr = (kcal >= 0) ? Fmt.thousands(kcal) : "--";
-
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(134, 256, fB24, "RECOVERY", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(320, 256, fB24, "CALORIES", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        dc.setColor((recHrs >= 0) ? Pal.INK : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(134, 312, fitCompactFont(dc, recStr, 138), recStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor((kcal >= 0) ? Pal.DIM : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(320, 312, fitCompactFont(dc, kcalStr, 138), kcalStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-    }
-
-    // AAR Page 4/4: Borderless Crimson-Shaded Heart Rate Module (Curve + Inline AVG / MAX BPM) + Dedicated Climb Strip
-    private function drawSavedPageCardioAndClimb(dc as Graphics.Dc, sum as Dictionary, isMetricElev as Boolean) as Void {
-        var avgHr = sum[:avgHr] as Number;
-        var maxHr = sum[:maxHr] as Number;
-        var ascM = sum[:ascentM] as Number;
-        var descM = sum[:descentM] as Number;
-        var uElev = isMetricElev ? "M" : "FT";
-
-        // 1. Unified Upper Heart Rate Module: Borderless Crimson-Shaded HR Plot (y = 78..182) + Inline AVG / MAX Strip (y = 212)
-        drawSavedBorderlessHrPlot(dc, 74, 78, 306, 102, avgHr, maxHr);
-
-        var avgTxt = (avgHr > 0) ? avgHr.format("%d") : "--";
-        var maxTxt = (maxHr > 0) ? maxHr.format("%d") : "--";
-
-        // Coupled single-line Heart Rate summary caption directly under the crimson HR trace
-        var avgLblW = dc.getTextWidthInPixels("AVG", fB24);
-        var maxLblW = dc.getTextWidthInPixels("MAX", fB24);
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(104 - avgLblW, 214, fB24, "AVG", Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor((avgHr > 0) ? Pal.INK : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(112, 212, fB44, avgTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(256 - maxLblW, 214, fB24, "MAX", Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor((maxHr > 0) ? Pal.CORAL : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(264, 212, fB44, maxTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(342, 216, fR23, "BPM", Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        drawHDivider(dc, 246, 172);
-
-        // 2. Dedicated Lower Climb Strip: ↑ ASCENT | ↓ DESCENT (y = 262..354)
-        var ascStr = Fmt.ascentValue(ascM, isMetricElev);
-        var descStr = Fmt.ascentValue(descM, isMetricElev);
-
-        dc.setPenWidth(2);
-        dc.setColor(Pal.TRACK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(CX, 260, CX, 350);
-        dc.setPenWidth(1);
-
-        drawIcon(dc, 74, 272, "U", Pal.MINT);
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(146, 272, fB24, "ASCENT · " + uElev, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor((ascM >= 0) ? Pal.MINT : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(134, 322, fitCompactFont(dc, ascStr, 138), ascStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        drawIcon(dc, 256, 272, "V", Pal.SKY);
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(334, 272, fB24, "DESCENT · " + uElev, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor((descM >= 0) ? Pal.SKY : Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(320, 322, fitCompactFont(dc, descStr, 138), descStr, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-    }
-
-    private function drawSavedBorderlessHrPlot(
-        dc as Graphics.Dc,
-        x0 as Number, y0 as Number, w as Number, h as Number,
-        avgHr as Number, maxHr as Number
-    ) as Void {
-        var series = mSession.hrSeries;
-        var n = series.count();
-        var plotW = w - 38; // Compact 38px right scale gutter tightly coupled (8px gap) to curve endpoint
-        var yTop = y0 + 8;
-        var yBot = y0 + h - 6;
-        var plotH = yBot - yTop;
-
-        // Top-left unmistakable chart-identity micro-badge ("HR · BPM")
-        dc.setColor(Pal.CORAL, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(x0, y0 + 4, fB24, "HR", Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        if (!series.hasValidData() || n < 2) {
-            dc.setColor(Pal.TRACK, Graphics.COLOR_TRANSPARENT);
-            dc.fillRoundedRectangle(x0, y0 + (h / 2).toNumber(), w, 8, 4);
-            if (avgHr > 0) {
-                var frac = (maxHr > 0) ? (avgHr.toFloat() / maxHr.toFloat()) : 0.65f;
-                if (frac < 0.25f) { frac = 0.25f; }
-                if (frac > 1.0f) { frac = 1.0f; }
-                dc.setColor(Pal.CORAL, Graphics.COLOR_TRANSPARENT);
-                dc.fillRoundedRectangle(x0, y0 + (h / 2).toNumber(), Fmt.round(w.toFloat() * frac), 8, 4);
-            }
-            return;
-        }
-
-        // Normalize Y-axis STRICTLY to the plotted series' own [minV..maxV] so the peak ALWAYS
-        // reaches the top of the plot and never leaves dead empty upper space!
-        var minV = series.minValue() as Number;
-        var maxV = series.maxValue() as Number;
-        var lo = minV - 2;
-        var hi = maxV + 2;
-        if (hi - lo < 12) {
-            var mid = ((hi + lo) / 2).toNumber();
-            lo = mid - 6;
-            hi = mid + 6;
-        }
-
-        // Subtle baseline & average-HR dashed/solid reference hairlines
-        dc.setPenWidth(1);
-        dc.setColor(0x19212E, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(x0 + 34, yTop, x0 + plotW, yTop);
-        dc.drawLine(x0, yBot, x0 + plotW, yBot);
-        if (avgHr > lo && avgHr < hi) {
-            var ay = yBot - Fmt.round(((avgHr - lo).toFloat() / (hi - lo).toFloat()) * plotH.toFloat());
-            dc.setColor(0x283448, Graphics.COLOR_TRANSPARENT);
-            dc.drawLine(x0, ay, x0 + plotW, ay);
-        }
-
-        var vals = series.values();
-        var denom = (n - 1).toFloat();
-        var prevX = -1;
-        var prevY = -1;
-        var peakX = -1;
-        var peakY = -1;
-        var bestVal = -999999;
-
-        // 1. Subtle dark-crimson vertical shaded curtain beneath the Heart Rate curve
-        dc.setPenWidth(2);
-        dc.setColor(0x2B0E14, Graphics.COLOR_TRANSPARENT);
-        for (var s = 0; s < n; s += 2) {
-            var sv = vals[s];
-            if (sv == FullSeriesBuffer.MISSING || sv <= 0) {
-                continue;
-            }
-            var sx = x0 + Fmt.round((s.toFloat() / denom) * plotW.toFloat());
-            var sy = yBot - Fmt.round(((sv - lo).toFloat() / (hi - lo).toFloat()) * plotH.toFloat());
-            if (sy < yBot) {
-                dc.drawLine(sx, sy + 2, sx, yBot - 1);
-            }
-        }
-
-        // 2. Crisp 3px Heart-Rate Crimson/Coral curve (never sky-blue so it never mimics DESCENT!)
-        dc.setPenWidth(3);
-        dc.setColor(Pal.CORAL, Graphics.COLOR_TRANSPARENT);
-        for (var i = 0; i < n; i++) {
-            var v = vals[i];
-            if (v == FullSeriesBuffer.MISSING || v <= 0) {
-                prevX = -1;
-                continue;
-            }
-            var px = x0 + Fmt.round((i.toFloat() / denom) * plotW.toFloat());
-            var py = yBot - Fmt.round(((v - lo).toFloat() / (hi - lo).toFloat()) * plotH.toFloat());
-            if (prevX >= 0) {
-                dc.drawLine(prevX, prevY, px, py);
-            }
-            if (v >= bestVal) {
-                bestVal = v;
-                peakX = px;
-                peakY = py;
-            }
-            prevX = px;
-            prevY = py;
-        }
-        dc.setPenWidth(1);
-
-        // 3. Exact plotted-Y right-hand peak & trough scale ticks (explicit TEXT_JUSTIFY_LEFT width offset
-        //    to avoid Garmin VectorFont TEXT_JUSTIFY_RIGHT (0) | TEXT_JUSTIFY_VCENTER (4) center-fallback drift!)
-        var yMaxLbl = yBot - Fmt.round(((maxV - lo).toFloat() / (hi - lo).toFloat()) * plotH.toFloat());
-        var yMinLbl = yBot - Fmt.round(((minV - lo).toFloat() / (hi - lo).toFloat()) * plotH.toFloat());
-        if (yMinLbl - yMaxLbl < 26) {
-            yMaxLbl = yTop + 4;
-            yMinLbl = yBot - 4;
-        }
-        var maxScaleTxt = maxV.format("%d");
-        var minScaleTxt = minV.format("%d");
-        var scaleLeftX = x0 + plotW + 8;
-        dc.setColor(Pal.CORAL, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(scaleLeftX, yMaxLbl, fR23, maxScaleTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(scaleLeftX, yMinLbl, fR23, minScaleTxt, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-
-        if (peakX >= 0) {
-            dc.setColor(Pal.BG, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(peakX, peakY, 6);
-            dc.setColor(Pal.CORAL, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(peakX, peakY, 5);
-            dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-            dc.fillCircle(peakX, peakY, 2);
-        }
+        mSummaryRenderer.draw(dc, isMetricDist, isMetricElev);
     }
 }

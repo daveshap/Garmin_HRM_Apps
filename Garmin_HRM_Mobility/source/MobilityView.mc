@@ -40,13 +40,13 @@ class MobilityView extends WatchUi.View {
         View.initialize();
         mSession = session;
 
-        fHero = loadBoldFont(84, Graphics.FONT_NUMBER_HOT);
-        fBig = loadBoldFont(66, Graphics.FONT_NUMBER_MEDIUM);
-        fVal = loadBoldFont(42, Graphics.FONT_MEDIUM);
-        fTitle = loadBoldFont(34, Graphics.FONT_SMALL);
-        fSub = loadBoldFont(26, Graphics.FONT_SMALL);
-        fLbl = loadBoldFont(24, Graphics.FONT_SMALL);
-        fMicro = loadBoldFont(23, Graphics.FONT_SMALL);
+        fHero = HudPrimitives.loadBoldFont(84, Graphics.FONT_NUMBER_HOT);
+        fBig = HudPrimitives.loadBoldFont(66, Graphics.FONT_NUMBER_MEDIUM);
+        fVal = HudPrimitives.loadBoldFont(42, Graphics.FONT_MEDIUM);
+        fTitle = HudPrimitives.loadBoldFont(34, Graphics.FONT_SMALL);
+        fSub = HudPrimitives.loadBoldFont(26, Graphics.FONT_SMALL);
+        fLbl = HudPrimitives.loadBoldFont(24, Graphics.FONT_SMALL);
+        fMicro = HudPrimitives.loadBoldFont(23, Graphics.FONT_SMALL);
         fIcons = WatchUi.loadResource(Rez.Fonts.F_icons24) as Graphics.FontType;
 
         mAng5Cos = new Array<Float>[73];
@@ -68,32 +68,6 @@ class MobilityView extends WatchUi.View {
         for (var w = 0; w < 14; w++) {
             mWedge14[w] = [0, 0] as [Numeric, Numeric];
         }
-    }
-
-    private function loadBoldFont(px as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            var vf = Graphics.getVectorFont({
-                :face => ["RobotoCondensedBold", "RobotoBold", "BionicBold"],
-                :size => px
-            });
-            if (vf != null) {
-                return vf as Graphics.FontType;
-            }
-        }
-        return fallback;
-    }
-
-    private function loadRegularFont(px as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            var vf = Graphics.getVectorFont({
-                :face => ["RobotoCondensedRegular", "RobotoRegular"],
-                :size => px
-            });
-            if (vf != null) {
-                return vf as Graphics.FontType;
-            }
-        }
-        return fallback;
     }
 
     public function onUpdate(dc as Dc) as Void {
@@ -145,9 +119,8 @@ class MobilityView extends WatchUi.View {
         dc.clear();
 
         var nowMs = System.getTimer();
-        var orbitStep = ((nowMs & 0x7FFFFFFF) / 15000) % 4;
-        var ox = (orbitStep == 0 || orbitStep == 3) ? -3 : 3;
-        var oy = (orbitStep < 2) ? -3 : 3;
+        var ox = HudPrimitives.aodOrbitX(nowMs);
+        var oy = HudPrimitives.aodOrbitY(nowMs);
 
         var ph = mSession.phase();
         if (ph == MobilitySession.PHASE_SAVED) {
@@ -370,11 +343,7 @@ class MobilityView extends WatchUi.View {
         text as String,
         accent as Number
     ) as Void {
-        dc.setColor(Pal.CARD, Pal.CARD);
-        dc.fillRoundedRectangle(x, y, w, h, 16);
-        dc.setPenWidth(2);
-        dc.setColor(Pal.HAIRLINE, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(x, y, w, h, 16);
+        HudPrimitives.drawPill(dc, x, y, w, h, 16, Pal.CARD, Pal.HAIRLINE, 2);
         dc.setColor(accent, Graphics.COLOR_TRANSPARENT);
         dc.drawText(x + w / 2, y + h / 2, fLbl, text, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
@@ -383,17 +352,7 @@ class MobilityView extends WatchUi.View {
 
     private function drawActiveHeader(dc as Dc, rightBadge as String, rightCol as Number) as Void {
         // 4 page dots centered at y = 18
-        var curPg = mSession.page();
-        for (var i = 0; i < MobilitySession.PAGE_COUNT; i++) {
-            var dx = CX - 24 + i * 16;
-            if (i == curPg) {
-                dc.setColor(Pal.INK, Pal.INK);
-                dc.fillCircle(dx, 18, 4);
-            } else {
-                dc.setColor(Pal.MUTED, Pal.MUTED);
-                dc.fillCircle(dx, 18, 2);
-            }
-        }
+        HudPrimitives.drawPageDots(dc, CX, 18, MobilitySession.PAGE_COUNT, mSession.page(), 16, 2, Pal.INK, Pal.MUTED);
 
         // Left Strap Pill (100..222) + Right Badge Pill (232..354), y=34..70 (outer corner 218.5 px < 227 px)
         var connected = mSession.hrm.isConnected();
@@ -401,20 +360,13 @@ class MobilityView extends WatchUi.View {
         var sCol = connected ? Pal.HRM_OK : (wristMode ? Pal.HRM_WARN : Pal.HRM_DROP);
         var sTxt = connected ? "STRAP" : (wristMode ? "WRIST" : "NO HRM");
 
-        dc.setColor(Pal.CARD, Pal.CARD);
-        dc.fillRoundedRectangle(100, 34, 122, 36, 17);
-        dc.setPenWidth(2);
+        HudPrimitives.drawPill(dc, 100, 34, 122, 36, 17, Pal.CARD, sCol, 2);
         dc.setColor(sCol, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(100, 34, 122, 36, 17);
         dc.fillCircle(118, 52, 5);
         dc.setColor(connected ? Pal.INK : sCol, Graphics.COLOR_TRANSPARENT);
         dc.drawText(170, 52, fLbl, sTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
-        dc.setColor(Pal.CARD, Pal.CARD);
-        dc.fillRoundedRectangle(232, 34, 122, 36, 17);
-        dc.setPenWidth(2);
-        dc.setColor(Pal.HAIRLINE, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(232, 34, 122, 36, 17);
+        HudPrimitives.drawPill(dc, 232, 34, 122, 36, 17, Pal.CARD, Pal.HAIRLINE, 2);
         dc.setColor(rightCol, Graphics.COLOR_TRANSPARENT);
         dc.drawText(293, 52, fLbl, rightBadge, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
@@ -898,18 +850,7 @@ class MobilityView extends WatchUi.View {
     }
 
     private function smoothedSeriesSample(vals as Array<Number>, n as Number, idx as Number) as Float {
-        var c = vals[idx].toFloat();
-        var sum = c * 2.0f;
-        var w = 2.0f;
-        if (idx > 0 && vals[idx - 1] != FullSeriesBuffer.MISSING) {
-            sum += vals[idx - 1].toFloat();
-            w += 1.0f;
-        }
-        if (idx + 1 < n && vals[idx + 1] != FullSeriesBuffer.MISSING) {
-            sum += vals[idx + 1].toFloat();
-            w += 1.0f;
-        }
-        return sum / w;
+        return HudPrimitives.smoothedSample3(vals, n, idx);
     }
 
     private function drawMiniMetric(

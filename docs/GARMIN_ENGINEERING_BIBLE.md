@@ -1,6 +1,6 @@
 # Garmin Connect IQ & HRM 600 Engineering Bible (Invariants & Post-Mortem Catalog)
 
-- **Version:** `1.08`
+- **Version:** `1.09`
 - **Effective Date:** `2026-12-30`
 - **Target Hardware & SDK:** Garmin Forerunner 965 (`fr965`, CIQ 5.2 / SDK 9.2.0, Compiler2 `-O 2p -w`) + Garmin HRM 600 (BLE `0x180D` / Garmin `0x0087` Open Mode + ANT+)
 - **Monorepo Single Source of Truth (`C:\Garmin_HRM_Apps`):**
@@ -27,7 +27,7 @@
 
 ---
 
-## 2. Complete Post-Mortem Bug Catalog (`ENG-001` – `ENG-033`)
+## 2. Complete Post-Mortem Bug Catalog (`ENG-001` – `ENG-034`)
 
 Every bug below occurred during real development, 10-agent adversarial audits, or outdoor FR965 + HRM 600 field testing across our 5 apps.
 
@@ -317,3 +317,13 @@ Every bug below occurred during real development, 10-agent adversarial audits, o
 - **Permanent Fix (`DisplayPowerGuard.mc`, `SensorPowerController.mc`, `FitFieldWriter.mc`, `SatIqGpsAdapter.mc`):**
   1. All 5 apps implement native FR965 `AppBase.onDisplayModeChanged()`, unified `0.2 Hz` AOD redraw, `350 ms` double-dispatch-safe first-tap Lobby wake consumption, `15-min` Paused *"Still Exercising?"* prompt + GPS/radio conservation, and lightweight one-shot `5-min` Saved AAR auto-exit (`System.exit()`).
   2. All 5 apps delegate sensor lifecycle + OHR suppression to `SensorPowerController`, Smart-Recording `.FIT` dedupe + safe save/discard to `FitFieldWriter`, and outdoor SatIQ GPS to `SatIqGpsAdapter`.
+
+#### `ENG-034` — Shared UI Primitives (`HudPrimitives` & `StaminaWidgets`), Unified BMFont Icon Generator & Modular AAR Rendering (`v1.09`)
+- **Hazards Eliminated Across All 5 WatchApps (5-Agent Refactor Audit Phase 3):**
+  1. **Duplicated View Helpers & Drift Across 5 `*View.mc` Files (`~1,170` Redundant Lines):** VectorFont loading, pill/divider rendering, Bible §3.5 explicit right-alignment, centered page dots & carousel pills, 15s/1m AOD burn-in orbits, 3-point/5-point gap-aware chart smoothers, dashed reference hairlines, 12-segment shift-light stamina bars, 2-layer RPG durability bars, and 4-state Wall-Detector banner copy were duplicated across views, risking subtle visual or font-floor drift on future updates.
+  2. **Four Copy-Pasted `gen_icons.py` Generators (`~925` Lines) & Oversized Cycling Atlas:** `Walk_Hike`, `4x4`, `Biofeedback`, and `Mobility` each carried a 230–270 line copy of the exact same SVG-to-8-bit-grayscale `.reduce(16)` rasterizer, while `Cycling` shipped a 14-glyph `256×64` `WalkHikeIcons` copy despite only using 3 glyphs.
+  3. **Monolithic `WalkHikeView.mc` (`1,867` Lines):** Active workout views and the 3-page After-Action Report (AAR) lived inside one giant file.
+- **Permanent Fix:**
+  1. Extracted zero-allocation, zero-`FONT_XTINY` `shared/core/HudPrimitives.mc` (compiled into all 5 apps) and `shared/outdoor/StaminaWidgets.mc` (compiled strictly into `Walk_Hike`, `4x4`, `Cycling`) with direct FR965 unit tests in `shared/tests/` & `shared/outdoor_tests/`.
+  2. Consolidated all 4 per-app icon scripts into a single parameterized `tools/gen_icons.py` (`--app walk|4x4|biofeedback|mobility|cycling|all`) while **preserving separate lean per-app `resources/fonts/icons24.{png,fnt}` atlases** (shrinking Cycling to a lean 5-glyph `256×32` `CyclingIcons` texture) and enforcing zero duplicate `gen_icons.py` copies in `tools/check_all.js`.
+  3. Extracted `Garmin_HRM_Walk_Hike/source/WalkHikeSummaryRenderer.mc` so `WalkHikeView.mc` stays clean and focused while holding zero extra font allocations.

@@ -31,12 +31,14 @@ const REQUIRED_CORE_FILES = [
     "TouchSwipeRouter.mc",
     "DisplayPowerGuard.mc",
     "SensorPowerController.mc",
-    "FitFieldWriter.mc"
+    "FitFieldWriter.mc",
+    "HudPrimitives.mc"
 ];
 const REQUIRED_OUTDOOR_FILES = [
     "DfaStaminaEngine.mc",
     "ZoneTracker.mc",
-    "SatIqGpsAdapter.mc"
+    "SatIqGpsAdapter.mc",
+    "StaminaWidgets.mc"
 ];
 const BANNED_PER_APP_DUPLICATES = [
     ...REQUIRED_CORE_FILES,
@@ -148,6 +150,21 @@ if (/CONFIGURATION_SAT_IQ/.test(gpsSrc)
 } else {
     fail("shared/outdoor/SatIqGpsAdapter.mc missing required SatIQ GPS invariants");
 }
+
+// 2b. Unified icon generator check (single tools/gen_icons.py, zero duplicate per-app copies)
+const rootGenIcons = path.join(ROOT, "tools", "gen_icons.py");
+if (fs.existsSync(rootGenIcons)) {
+    pass("Unified BMFont icon generator present: tools/gen_icons.py");
+} else {
+    fail("Missing unified tools/gen_icons.py");
+}
+for (const app of APPS) {
+    const dupGen = path.join(ROOT, app.dir, "tools", "gen_icons.py");
+    if (fs.existsSync(dupGen)) {
+        fail(`Duplicate icon generator found at ${app.dir}/tools/gen_icons.py (use root tools/gen_icons.py)`);
+    }
+}
+pass("Zero duplicate per-app gen_icons.py scripts (separate lean per-app icons24 atlases preserved)");
 
 // 3. Suite Hero Gallery Asset
 const suiteHero = path.join(ROOT, "docs", "images", "suite-overview.png");

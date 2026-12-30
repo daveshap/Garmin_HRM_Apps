@@ -34,13 +34,13 @@ class FourByFourView extends WatchUi.View {
         View.initialize();
         mSession = session;
 
-        fB128 = loadBoldFont(128, Graphics.FONT_NUMBER_THAI_HOT);
-        fB104 = loadBoldFont(104, Graphics.FONT_NUMBER_HOT);
-        fB76  = loadBoldFont(76,  Graphics.FONT_NUMBER_MEDIUM);
-        fB60  = loadBoldFont(60,  Graphics.FONT_NUMBER_MILD);
-        fB44  = loadBoldFont(44,  Graphics.FONT_LARGE);
-        fB34  = loadBoldFont(34,  Graphics.FONT_MEDIUM);
-        fB26  = loadBoldFont(26,  Graphics.FONT_SMALL);
+        fB128 = HudPrimitives.loadBoldFont(128, Graphics.FONT_NUMBER_THAI_HOT);
+        fB104 = HudPrimitives.loadBoldFont(104, Graphics.FONT_NUMBER_HOT);
+        fB76  = HudPrimitives.loadBoldFont(76,  Graphics.FONT_NUMBER_MEDIUM);
+        fB60  = HudPrimitives.loadBoldFont(60,  Graphics.FONT_NUMBER_MILD);
+        fB44  = HudPrimitives.loadBoldFont(44,  Graphics.FONT_LARGE);
+        fB34  = HudPrimitives.loadBoldFont(34,  Graphics.FONT_MEDIUM);
+        fB26  = HudPrimitives.loadBoldFont(26,  Graphics.FONT_SMALL);
         fIcons = WatchUi.loadResource(Rez.Fonts.F_icons24) as Graphics.FontType;
 
         mPlotX = new Array<Number>[FullSeriesBuffer.CAPACITY];
@@ -51,62 +51,24 @@ class FourByFourView extends WatchUi.View {
         }
     }
 
-    private function loadBoldFont(px as Number, fallback as Graphics.FontDefinition) as Graphics.FontType {
-        if (Graphics has :getVectorFont) {
-            try {
-                var opts = {
-                    :face => ["RobotoCondensedBold", "RobotoBold", "BionicBold"],
-                    :size => px
-                } as Dictionary;
-                var vf = Graphics.getVectorFont(opts);
-                if (vf != null) {
-                    return vf as Graphics.FontType;
-                }
-            } catch (e) {
-            }
-        }
-        return fallback;
-    }
-
     private function fitHeroFont(dc as Dc, txt as String, maxPx as Number) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(txt, fB128) <= maxPx) {
-            return fB128;
-        }
-        return fB104;
+        return HudPrimitives.fitFont2(dc, txt, maxPx, fB128, fB104);
     }
 
     private function fitSplitFont(dc as Dc, txt as String, maxPx as Number) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(txt, fB76) <= maxPx) {
-            return fB76;
-        }
-        if (dc.getTextWidthInPixels(txt, fB60) <= maxPx) {
-            return fB60;
-        }
-        return fB44;
+        return HudPrimitives.fitFont3(dc, txt, maxPx, fB76, fB60, fB44);
     }
 
     private function fitBannerFont(dc as Dc, txt as String, maxPx as Number) as Graphics.FontType {
-        if (dc.getTextWidthInPixels(txt, fB44) <= maxPx) {
-            return fB44;
-        }
-        if (dc.getTextWidthInPixels(txt, fB34) <= maxPx) {
-            return fB34;
-        }
-        return fB26;
+        return HudPrimitives.fitFont3(dc, txt, maxPx, fB44, fB34, fB26);
     }
 
     private function drawHDivider(dc as Dc, y as Number, halfSpan as Number) as Void {
-        dc.setPenWidth(2);
-        dc.setColor(Pal.HAIRLINE, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(CX - halfSpan, y, CX + halfSpan, y);
-        dc.setPenWidth(1);
+        HudPrimitives.drawHDivider(dc, CX, y, halfSpan, Pal.HAIRLINE);
     }
 
     private function drawVDivider(dc as Dc, x as Number, y1 as Number, y2 as Number) as Void {
-        dc.setPenWidth(2);
-        dc.setColor(Pal.HAIRLINE, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(x, y1, x, y2);
-        dc.setPenWidth(1);
+        HudPrimitives.drawVDivider(dc, x, y1, y2, Pal.HAIRLINE);
     }
 
     public function onUpdate(dc as Dc) as Void {
@@ -155,9 +117,8 @@ class FourByFourView extends WatchUi.View {
         dc.clear();
 
         var nowMs = System.getTimer();
-        var orbitStep = ((nowMs & 0x7FFFFFFF) / 15000) % 4;
-        var ox = (orbitStep == 0 || orbitStep == 3) ? -3 : 3;
-        var oy = (orbitStep < 2) ? -3 : 3;
+        var ox = HudPrimitives.aodOrbitX(nowMs);
+        var oy = HudPrimitives.aodOrbitY(nowMs);
 
         var ph = mSession.phase();
         if (ph == FourByFourSession.PHASE_SAVED) {
@@ -451,17 +412,7 @@ class FourByFourView extends WatchUi.View {
     // --- Shared Bold 26px Top Status Pills (y = 46..82, max radius 209.7px -> 8.3px clear of R=222 outer arc!) ---
 
     private function drawActiveHeader(dc as Dc, activePage as Number) as Void {
-        var midDot = (FourByFourSession.PAGE_COUNT - 1).toFloat() * 0.5f;
-        for (var i = 0; i < FourByFourSession.PAGE_COUNT; i++) {
-            var dx = CX + Fmt.round((i.toFloat() - midDot) * 16.0f);
-            if (i == activePage) {
-                dc.setColor(Pal.INK, Pal.INK);
-                dc.fillCircle(dx, 25, 4);
-            } else {
-                dc.setColor(Pal.MUTED, Pal.MUTED);
-                dc.fillCircle(dx, 25, 3);
-            }
-        }
+        HudPrimitives.drawPageDots(dc, CX, 25, FourByFourSession.PAGE_COUNT, activePage, 16, 3, Pal.INK, Pal.MUTED);
 
         // Left Pill: [ HRM ] / [ SYNC ] / solid red [ NO HRM ] (x=108..222, y=46..82, w=114, h=36, r=18)
         var hrmOk = mSession.hrm.isConnected();
@@ -942,23 +893,11 @@ class FourByFourView extends WatchUi.View {
     // --- Active Page 3/4: Video-Game Stamina / RPM Overexertion Gauge (DFA A1 + BR / MIN) ---
 
     private function staminaColorForPct(stamPct as Number) as Number {
-        if (stamPct >= 55) {
-            return Pal.ZONE_OK;
-        }
-        if (stamPct >= 22) {
-            return Pal.WARN_AMB;
-        }
-        return Pal.HIGH_RED;
+        return StaminaWidgets.staminaColor(stamPct, Pal.ZONE_OK, Pal.WARN_AMB, Pal.HIGH_RED);
     }
 
     private function strainColorForPct(strPct as Number) as Number {
-        if (strPct < 45) {
-            return Pal.ZONE_OK;
-        }
-        if (strPct < 82) {
-            return Pal.WARN_AMB;
-        }
-        return Pal.HIGH_RED;
+        return StaminaWidgets.strainColor(strPct, Pal.ZONE_OK, Pal.WARN_AMB, Pal.HIGH_RED);
     }
 
     private function drawStaminaPage(dc as Dc) as Void {
@@ -970,31 +909,13 @@ class FourByFourView extends WatchUi.View {
         var a1 = strapOk ? se.dfaAlpha1() : null;
         var br = strapOk ? se.breathingRateBrpm() : null;
         var stState = se.staminaState();
+        var warmupBeats = strapOk ? se.dfaWindowBeats() : 0;
 
-        var bannerTxt = "STRAP REQUIRED";
-        var bannerCol = Pal.HIGH_RED;
-        if (strapOk) {
-            if (stState == DfaStaminaEngine.STAM_WALL) {
-                bannerTxt = "REDLINE · WALL";
-                bannerCol = Pal.HIGH_RED;
-            } else if (stState == DfaStaminaEngine.STAM_DRIFT) {
-                bannerTxt = "TEMPO · HEAVY";
-                bannerCol = Pal.WARN_AMB;
-            } else if (stState == DfaStaminaEngine.STAM_SURGE) {
-                bannerTxt = (mSession.mode() == IntervalEngine.MODE_4X4) ? "PACE SURGE" : "CLIMB SURGE";
-                bannerCol = Pal.WARN_AMB;
-            } else if (stState == DfaStaminaEngine.STAM_CRUISE && stam != null) {
-                bannerTxt = "ALL-DAY CRUISE";
-                bannerCol = Pal.ZONE_OK;
-            } else if (stState == DfaStaminaEngine.STAM_NOISY) {
-                bannerTxt = "SIGNAL NOISY";
-                bannerCol = Pal.WARN_AMB;
-            } else {
-                var synced = Fmt.clampInt(se.dfaWindowBeats(), 0, DfaStaminaEngine.DFA_MIN_BEATS);
-                bannerTxt = "SYNC R-R · " + synced.toString() + "/" + DfaStaminaEngine.DFA_MIN_BEATS.toString();
-                bannerCol = Pal.REST_CYAN;
-            }
-        }
+        var surgeLbl = (mSession.mode() == IntervalEngine.MODE_4X4) ? "PACE SURGE" : "CLIMB SURGE";
+        var bannerTxt = StaminaWidgets.staminaBannerText(strapOk, stState, stam, warmupBeats, surgeLbl);
+        var bannerCol = StaminaWidgets.staminaBannerColor(
+            strapOk, stState, stam, Pal.ZONE_OK, Pal.WARN_AMB, Pal.WARN_AMB, Pal.HIGH_RED, Pal.REST_CYAN
+        );
 
         dc.setColor(bannerCol, Graphics.COLOR_TRANSPARENT);
         dc.drawText(CX, 108, fitBannerFont(dc, bannerTxt, 336), bannerTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
@@ -1003,7 +924,7 @@ class FourByFourView extends WatchUi.View {
         var stamVal = hasStam ? (stam as Number) : 0;
         var heroCol = hasStam ? staminaColorForPct(stamVal) : Pal.LABEL;
         var numStr = hasStam ? stamVal.toString() : "--";
-        var numFont = (dc.getTextWidthInPixels(numStr, fB104) <= 230) ? fB104 : fB76;
+        var numFont = HudPrimitives.fitFont2(dc, numStr, 230, fB104, fB76);
         var numW = dc.getTextWidthInPixels(numStr, numFont);
         var pctW = dc.getTextWidthInPixels("%", fB34);
         var tagW = dc.getTextWidthInPixels("STAM", fB26);
@@ -1017,7 +938,10 @@ class FourByFourView extends WatchUi.View {
         dc.setColor(Pal.LABEL, Graphics.COLOR_TRANSPARENT);
         dc.drawText(lockX + numW + 12, 186, fB26, "STAM", Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
 
-        drawSegmentedStaminaBar(dc, 60, 224, stam, strapOk ? se.dfaWindowBeats() : 0);
+        StaminaWidgets.drawSegmentedStaminaBar(
+            dc, 60, 224, stam, warmupBeats,
+            Pal.ZONE_OK, Pal.WARN_AMB, Pal.HIGH_RED, Pal.CARD_HI, Pal.HAIRLINE, Pal.INK
+        );
         drawVDivider(dc, CX, 268, 384);
 
         var a1Str = "--";
@@ -1025,7 +949,7 @@ class FourByFourView extends WatchUi.View {
         if (a1 != null) {
             var av = a1 as Float;
             a1Str = av.format("%.2f");
-            a1Col = (av >= 0.75f) ? Pal.ZONE_OK : ((av >= 0.50f) ? Pal.WARN_AMB : Pal.HIGH_RED);
+            a1Col = StaminaWidgets.dfaColor(av, Pal.ZONE_OK, Pal.WARN_AMB, Pal.HIGH_RED);
         }
 
         var brStr = "--";
@@ -1033,61 +957,11 @@ class FourByFourView extends WatchUi.View {
         if (br != null && (br as Number) > 0) {
             var bv = br as Number;
             brStr = bv.toString();
-            brCol = (bv <= 28) ? Pal.ZONE_OK : ((bv <= 39) ? Pal.WARN_AMB : Pal.HIGH_RED);
+            brCol = StaminaWidgets.brColor(bv, Pal.ZONE_OK, Pal.WARN_AMB, Pal.HIGH_RED);
         }
 
         drawBigSplitCell(dc, 138, 282, 342, "DFA A1", a1Str, a1Col);
         drawBigSplitCell(dc, 316, 282, 342, "BR / MIN", brStr, brCol);
-    }
-
-    private function drawSegmentedStaminaBar(
-        dc as Dc,
-        x0 as Number,
-        y0 as Number,
-        stamPct as Number?,
-        warmupBeats as Number
-    ) as Void {
-        var segCount = 12;
-        var segW = 25;
-        var segH = 22;
-        var gap = 3;
-
-        var litCount = 0;
-        var fillCol = 0x1A5E82;
-        if (stamPct != null) {
-            var sv = stamPct as Number;
-            fillCol = staminaColorForPct(sv);
-            if (sv <= 0) {
-                litCount = 0;
-            } else {
-                litCount = Fmt.clampInt((sv * segCount + 50) / 100, 1, segCount);
-            }
-        } else if (warmupBeats > 0) {
-            litCount = Fmt.clampInt((warmupBeats * segCount) / DfaStaminaEngine.DFA_MIN_BEATS, 0, segCount);
-        }
-
-        for (var i = 0; i < segCount; i++) {
-            var bx = x0 + i * (segW + gap);
-            if (i < litCount) {
-                dc.setColor(fillCol, fillCol);
-                dc.fillRoundedRectangle(bx, y0, segW, segH, 5);
-            } else {
-                dc.setColor(Pal.CARD_HI, Pal.CARD_HI);
-                dc.fillRoundedRectangle(bx, y0, segW, segH, 5);
-                dc.setPenWidth(1);
-                dc.setColor(Pal.HAIRLINE, Graphics.COLOR_TRANSPARENT);
-                dc.drawRoundedRectangle(bx, y0, segW, segH, 5);
-            }
-        }
-
-        var vt2X = x0 + 3 * (segW + gap) - 2;
-        var vt1X = x0 + 7 * (segW + gap) - 2;
-        dc.setPenWidth(2);
-        dc.setColor(Pal.HIGH_RED, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(vt2X, y0 - 4, vt2X, y0 + segH + 4);
-        dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
-        dc.drawLine(vt1X, y0 - 4, vt1X, y0 + segH + 4);
-        dc.setPenWidth(1);
     }
 
     // --- Active Page 4/4: Terrain Elevation Silhouette + Overlaid Rising Strain Curve (GAIN FT | MILES) ---
@@ -1115,9 +989,7 @@ class FourByFourView extends WatchUi.View {
         var liveStr = mSession.hrm.isConnected() ? mSession.stamina.strainPct() : null;
         var strHdr = (liveStr != null) ? ("STRAIN " + (liveStr as Number).toString() + "%") : "STRAIN --";
         var strCol = (liveStr != null) ? strainColorForPct(liveStr as Number) : Pal.LABEL;
-        var strW = dc.getTextWidthInPixels(strHdr, fB26);
-        dc.setColor(strCol, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(x + w - 14 - strW, y + 19, fB26, strHdr, Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
+        HudPrimitives.drawRightText(dc, x + w - 14, y + 19, fB26, strHdr, strCol);
 
         var plotX = x + 14;
         var plotY = y + 38;
@@ -1147,13 +1019,8 @@ class FourByFourView extends WatchUi.View {
             // Subtle VT1 (45%) & Wall (82%) dashed reference lines
             var yVt1 = plotY + plotH - Fmt.round(0.45f * plotH.toFloat());
             var yWall = plotY + plotH - Fmt.round(0.82f * plotH.toFloat());
-            dc.setPenWidth(1);
-            for (var dx = plotX; dx < plotX + plotW - 6; dx += 12) {
-                dc.setColor(0x224034, Graphics.COLOR_TRANSPARENT);
-                dc.drawLine(dx, yVt1, dx + 5, yVt1);
-                dc.setColor(0x4A1D26, Graphics.COLOR_TRANSPARENT);
-                dc.drawLine(dx, yWall, dx + 5, yWall);
-            }
+            HudPrimitives.drawDashedHLine(dc, plotX, plotX + plotW, yVt1, 5, 12, 0x224034);
+            HudPrimitives.drawDashedHLine(dc, plotX, plotX + plotW, yWall, 5, 12, 0x4A1D26);
 
             if (hasStrain) {
                 var overlayCol = (liveStr != null) ? strainColorForPct(liveStr as Number) : Pal.HR_CORAL;
@@ -1263,24 +1130,12 @@ class FourByFourView extends WatchUi.View {
         }
         dc.setPenWidth(1);
         if (showLiveDot && lastX >= 0) {
-            dc.setColor(col, col);
-            dc.fillCircle(lastX, lastY, 6);
-            dc.setColor(Pal.INK, Pal.INK);
-            dc.fillCircle(lastX, lastY, 2);
+            HudPrimitives.drawLiveDot(dc, lastX, lastY, col, Pal.INK);
         }
     }
 
     private function smoothedSeriesSample(vals as Array<Number>, n as Number, idx as Number) as Float {
-        if (idx == 0 || idx == n - 1) {
-            return vals[idx].toFloat();
-        }
-        var sum = vals[idx].toFloat() * 6.0f;
-        var w = 6.0f;
-        if (vals[idx - 1] != FullSeriesBuffer.MISSING) { sum += vals[idx - 1].toFloat() * 4.0f; w += 4.0f; }
-        if (vals[idx + 1] != FullSeriesBuffer.MISSING) { sum += vals[idx + 1].toFloat() * 4.0f; w += 4.0f; }
-        if (idx >= 2 && vals[idx - 2] != FullSeriesBuffer.MISSING) { sum += vals[idx - 2].toFloat(); w += 1.0f; }
-        if (idx + 2 < n && vals[idx + 2] != FullSeriesBuffer.MISSING) { sum += vals[idx + 2].toFloat(); w += 1.0f; }
-        return sum / w;
+        return HudPrimitives.smoothedSample5(vals, n, idx);
     }
 
     private function colorForLiveHr(hr as Number?) as Number {
@@ -1313,16 +1168,7 @@ class FourByFourView extends WatchUi.View {
 
     private function drawSavedSummary(dc as Dc) as Void {
         var pg = mSession.summaryPage();
-        for (var i = 0; i < FourByFourSession.SUMMARY_PAGE_COUNT; i++) {
-            var dx = CX + (i - 1) * 18;
-            if (i == pg) {
-                dc.setColor(Pal.ZONE_OK, Pal.ZONE_OK);
-                dc.fillCircle(dx, 22, 4);
-            } else {
-                dc.setColor(Pal.MUTED, Pal.MUTED);
-                dc.fillCircle(dx, 22, 3);
-            }
-        }
+        HudPrimitives.drawPageDots(dc, CX, 22, FourByFourSession.SUMMARY_PAGE_COUNT, pg, 18, 3, Pal.ZONE_OK, Pal.MUTED);
         var sum = mSession.savedSummary();
         if (pg == FourByFourSession.SUMMARY_HERO) {
             drawSummaryHeroPage(dc, sum);

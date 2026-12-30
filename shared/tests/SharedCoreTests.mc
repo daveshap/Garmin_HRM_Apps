@@ -207,3 +207,36 @@ function testSharedDisplayPowerGuardBacklightCapLobbyWakePausedAndSavedTimers(lo
 
     return true;
 }
+
+(:test)
+function testSharedHudPrimitivesColorOrbitAndSmoothers(logger as Test.Logger) as Boolean {
+    // 1. RGB lerp endpoints & midpoint + clamping
+    Test.assertEqual(HudPrimitives.lerpColor(0x000000, 0xFF8040, 0.0f), 0x000000);
+    Test.assertEqual(HudPrimitives.lerpColor(0x000000, 0xFF8040, 1.0f), 0xFF8040);
+    Test.assertEqual(HudPrimitives.lerpColor(0x000000, 0xFF8040, -0.5f), 0x000000);
+    Test.assertEqual(HudPrimitives.lerpColor(0x000000, 0xFF8040, 1.5f), 0xFF8040);
+    Test.assertEqual(HudPrimitives.lerpColor(0x000000, 0x646464, 0.5f), 0x323232);
+
+    // 2. Zero-alloc 4-point burn-in orbit visits all 4 quadrants cleanly (including negative wrapped timer)
+    Test.assertEqual(HudPrimitives.aodOrbitX(0), -3);
+    Test.assertEqual(HudPrimitives.aodOrbitY(0), -3);
+    Test.assertEqual(HudPrimitives.aodOrbitX(15000), 3);
+    Test.assertEqual(HudPrimitives.aodOrbitY(15000), -3);
+    Test.assertEqual(HudPrimitives.aodOrbitX(30000), 3);
+    Test.assertEqual(HudPrimitives.aodOrbitY(30000), 3);
+    Test.assertEqual(HudPrimitives.aodOrbitX(45000), -3);
+    Test.assertEqual(HudPrimitives.aodOrbitY(45000), 3);
+
+    // 3. Gap-aware 3-point & 5-point binomial smoothers preserve endpoints & skip MISSING
+    var vals = [100, 110, 140, FullSeriesBuffer.MISSING, 120] as Array<Number>;
+    Test.assert((HudPrimitives.smoothedSample3(vals, 5, 1) - 115.0f).abs() < 0.01f);
+    // idx=2 has left=110, center=140, right=MISSING -> (110 + 280)/3 = 130.0
+    Test.assert((HudPrimitives.smoothedSample3(vals, 5, 2) - 130.0f).abs() < 0.01f);
+    // 5-point endpoints remain exact
+    Test.assert((HudPrimitives.smoothedSample5(vals, 5, 0) - 100.0f).abs() < 0.01f);
+    Test.assert((HudPrimitives.smoothedSample5(vals, 5, 4) - 120.0f).abs() < 0.01f);
+    // idx=2: center=140*6, left1=110*4, left2=100*1, right1=MISSING, right2=120*1 => (840+440+100+120)/12 = 125.0
+    Test.assert((HudPrimitives.smoothedSample5(vals, 5, 2) - 125.0f).abs() < 0.01f);
+
+    return true;
+}
