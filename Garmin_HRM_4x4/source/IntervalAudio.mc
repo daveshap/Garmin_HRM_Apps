@@ -65,7 +65,7 @@ module IntervalAudio {
             return;
         }
         var ds = System.getDeviceSettings();
-        var canTone = (audioMode != AUDIO_VIBE_ONLY) && (Toybox has :Attention) && (Attention has :playTone);
+        var canTone = ds.tonesOn && (audioMode != AUDIO_VIBE_ONLY) && (Toybox has :Attention) && (Attention has :playTone);
         var useCustom = canTone && (audioMode == AUDIO_PIEZO) && (Attention has :ToneProfile);
         var canVibe = ds.vibrateOn && (Toybox has :Attention) && (Attention has :vibrate);
 

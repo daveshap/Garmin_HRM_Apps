@@ -25,10 +25,11 @@ class MobilityEngine {
     public static const REGIME_TRANSITION = 2;     // > 85 deg/s brisk transition / walking between stations
 
     public static const RELEASE_NONE = 0;          // Not currently in an active hold
-    public static const RELEASE_SETTLING = 1;      // First 10s of hold (establishing baseline)
+    public static const RELEASE_SETTLING = 1;      // First 20s of hold (5-15s baseline + orthostatic settle)
     public static const RELEASE_STEADY = 2;        // Calm low-tremor steady hold
     public static const RELEASE_RELEASING = 3;     // Parasympathetic HR drop / R-R lengthening detected!
     public static const RELEASE_GUARDING = 4;      // Sympathetic HR climb or high postural tremor (>= 32 mG)
+    public static const RELEASE_ISO_LOAD = 5;      // Intentional isometric strength load (Calisthenics / Yoga Flow)
 
     public static const HOLD_ONSET_MS = 2500;      // 2.5s stillness latches active hold timer
     public static const HOLD_MIN_COUNTED_MS = 12000;
@@ -75,8 +76,17 @@ class MobilityEngine {
     private var mFluiditySum as Float = 0.0f;
     private var mFluidityTicks as Number = 0;
 
-    // 2.5-12.5 Hz high-pass postural tremor filter (milli-g RMS during holds)
-    private var mAccelLpMg as Float? = null;
+    // Active workout mode (controls stretch-guarding vs isometric-strength classification)
+    private var mMode as Number = MobilityMode.MODE_MOBILITY;
+
+    // 3-Axis 2.5-12.5 Hz bilinear high-pass postural tremor filter (milli-g RMS during holds; full horizontal gain!)
+    private var mHasPrevAcc as Boolean = false;
+    private var mPrevAxMg as Float = 0.0f;
+    private var mPrevAyMg as Float = 0.0f;
+    private var mPrevAzMg as Float = 0.0f;
+    private var mHpX as Float = 0.0f;
+    private var mHpY as Float = 0.0f;
+    private var mHpZ as Float = 0.0f;
     private var mTremorSqEma as Float = 0.0f;
     private var mHoldTremorMg as Number? = null;
     private var mTremorSum as Float = 0.0f;
@@ -110,17 +120,9 @@ class MobilityEngine {
     private var mHoldAchievedRelease as Boolean = false;
     private var mReleaseState as Number = RELEASE_NONE;
 
-    // 3-layer Anti-Harmonic Split-Beat + Asymmetric Filter + 3-Beat Median ECG R-R DSP
-    private var mRecentRr as Array<Number>;
-    private var mSortTmp as Array<Number>;
-    private var mRecentCount as Number = 0;
-    private var mRecentHead as Number = 0;
+    // Shared 3-layer Anti-Harmonic Split-Beat ECG R-R DSP + 3-Beat Median display smoother
+    private var mRrFilter as RrArtifactFilter;
     private var mPrevValidRr as Number? = null;
-    private var mConsecutiveRejects as Number = 0;
-    private var mLastRejectedRr as Number? = null;
-    private var mPendingShortRr as Number? = null;
-    private var mPendingShortAtMs as Number? = null;
-    private var mConsecutiveRecombines as Number = 0;
     private var mMed3Rr as Array<Number>;
     private var mMed3Count as Number = 0;
     private var mMed3Head as Number = 0;
@@ -140,20 +142,20 @@ class MobilityEngine {
 
     public function initialize() {
         mTileDwellMs = new Array<Number>[SPHERE_TILES];
-        mRecentRr = new Array<Number>[5];
-        mSortTmp = new Array<Number>[5];
+        mRrFilter = new RrArtifactFilter(0.30f, 0.24f, 1400.0f);
         mMed3Rr = new Array<Number>[3];
         mDiffSqRing = new Array<Float>[RMSSD_WINDOW];
         reset();
     }
 
+    public function setMode(mode as Number) as Void {
+        mMode = mode;
+    }
+
     public function reset() as Void {
+        mRrFilter.reset();
         for (var i = 0; i < SPHERE_TILES; i++) {
             mTileDwellMs[i] = 0;
-        }
-        for (var r = 0; r < 5; r++) {
-            mRecentRr[r] = 0;
-            mSortTmp[r] = 0;
         }
         for (var m = 0; m < 3; m++) {
             mMed3Rr[m] = 0;
@@ -187,7 +189,13 @@ class MobilityEngine {
         mFluiditySum = 0.0f;
         mFluidityTicks = 0;
 
-        mAccelLpMg = null;
+        mHasPrevAcc = false;
+        mPrevAxMg = 0.0f;
+        mPrevAyMg = 0.0f;
+        mPrevAzMg = 0.0f;
+        mHpX = 0.0f;
+        mHpY = 0.0f;
+        mHpZ = 0.0f;
         mTremorSqEma = 0.0f;
         mHoldTremorMg = null;
         mTremorSum = 0.0f;
@@ -219,14 +227,7 @@ class MobilityEngine {
         mHoldAchievedRelease = false;
         mReleaseState = RELEASE_NONE;
 
-        mRecentCount = 0;
-        mRecentHead = 0;
         mPrevValidRr = null;
-        mConsecutiveRejects = 0;
-        mLastRejectedRr = null;
-        mPendingShortRr = null;
-        mPendingShortAtMs = null;
-        mConsecutiveRecombines = 0;
         mMed3Count = 0;
         mMed3Head = 0;
         mLastRrAtMs = null;
@@ -335,12 +336,24 @@ class MobilityEngine {
         var aMagMg = Math.sqrt(axMg * axMg + ayMg * ayMg + azMg * azMg).toFloat();
         var aMagG = aMagMg / 1000.0f;
 
-        if (mAccelLpMg == null) {
-            mAccelLpMg = aMagMg;
+        // 3-axis vector bilinear HPF (detects horizontal postural shaking perpendicular to gravity at full unity gain!)
+        if (!mHasPrevAcc) {
+            mPrevAxMg = axMg;
+            mPrevAyMg = ayMg;
+            mPrevAzMg = azMg;
+            mHpX = 0.0f;
+            mHpY = 0.0f;
+            mHpZ = 0.0f;
+            mHasPrevAcc = true;
         } else {
-            mAccelLpMg = 0.62f * (mAccelLpMg as Float) + 0.38f * aMagMg;
+            mHpX = 0.72f * (mHpX + 0.86f * (axMg - mPrevAxMg));
+            mHpY = 0.72f * (mHpY + 0.86f * (ayMg - mPrevAyMg));
+            mHpZ = 0.72f * (mHpZ + 0.86f * (azMg - mPrevAzMg));
+            mPrevAxMg = axMg;
+            mPrevAyMg = ayMg;
+            mPrevAzMg = azMg;
         }
-        var hpMg = aMagMg - (mAccelLpMg as Float);
+        var hpSq = mHpX * mHpX + mHpY * mHpY + mHpZ * mHpZ;
 
         var ux = 0.0f;
         var uy = 0.0f;
@@ -368,15 +381,27 @@ class MobilityEngine {
             var prevGy = mGy;
             var prevGz = mGz;
             updateGravityAccelOnly(ux, uy, uz, aMagG);
-            wxDeg = ((prevGy * mGz - prevGz * mGy) * RAD_TO_DEG) / dtSec;
-            wyDeg = ((prevGz * mGx - prevGx * mGz) * RAD_TO_DEG) / dtSec;
-            wzDeg = ((prevGx * mGy - prevGy * mGx) * RAD_TO_DEG) / dtSec;
+            // Since dg/dt = -w x g, accel-only angular velocity is w = (g x prevG) / dt
+            wxDeg = ((mGy * prevGz - mGz * prevGy) * RAD_TO_DEG) / dtSec;
+            wyDeg = ((mGz * prevGx - mGx * prevGz) * RAD_TO_DEG) / dtSec;
+            wzDeg = ((mGx * prevGy - mGy * prevGx) * RAD_TO_DEG) / dtSec;
         }
 
         var omegaSq = wxDeg * wxDeg + wyDeg * wyDeg + wzDeg * wzDeg;
         var omegaDeg = Math.sqrt(omegaSq).toFloat();
         mLiveOmegaDeg = 0.35f * omegaDeg + 0.65f * mLiveOmegaDeg;
-        mCurrentTile = sphereTileForVector(mGx, mGy, mGz);
+
+        // Guard polar azimuth singularity when |gz| > 0.99 (gx^2 + gy^2 < 0.02) by preserving previous sector
+        if ((mGx * mGx + mGy * mGy) < 0.02f) {
+            var prevSector = mCurrentTile % SPHERE_SECTORS;
+            var clampedZ = Fmt.clampFloat(mGz, -1.0f, 1.0f);
+            var band = ((1.0f - clampedZ) * 3.0f).toNumber();
+            if (band < 0) { band = 0; }
+            if (band >= SPHERE_BANDS) { band = SPHERE_BANDS - 1; }
+            mCurrentTile = band * SPHERE_SECTORS + prevSector;
+        } else {
+            mCurrentTile = sphereTileForVector(mGx, mGy, mGz);
+        }
 
         var gErr = (aMagG - 1.0f).abs();
         if (omegaDeg <= 95.0f && gErr <= 0.35f) {
@@ -397,7 +422,7 @@ class MobilityEngine {
         mPrevWz = wzDeg;
         mHasPrevGyro = true;
 
-        updateHoldAndRegimeSample(omegaDeg, gErr, hpMg, dtMs, cueSchedule);
+        updateHoldAndRegimeSample(omegaDeg, gErr, hpSq, dtMs, cueSchedule);
     }
 
     private function updateGravityWithGyro(
@@ -537,7 +562,7 @@ class MobilityEngine {
     private function updateHoldAndRegimeSample(
         omegaDeg as Float,
         gErr as Float,
-        hpMg as Float,
+        hpSq as Float,
         dtMs as Number,
         cueSchedule as Number
     ) as Void {
@@ -547,7 +572,7 @@ class MobilityEngine {
             mStillAccumMs += dtMs;
             var curStillSec = (mStillAccumMs / 1000).toNumber();
 
-            mTremorSqEma = 0.88f * mTremorSqEma + 0.12f * (hpMg * hpMg);
+            mTremorSqEma = 0.88f * mTremorSqEma + 0.12f * hpSq;
             if (mStillAccumMs >= HOLD_ONSET_MS) {
                 mInActiveHold = true;
                 mRegime = REGIME_HOLD;
@@ -568,9 +593,17 @@ class MobilityEngine {
         }
 
         if (mInActiveHold && omegaDeg < 14.0f && gErr < 0.22f && mTwitchElapsedMs < HOLD_TWITCH_GRACE_MS) {
+            var prevTwSec = (mStillAccumMs / 1000).toNumber();
             mTwitchElapsedMs += dtMs;
             mStillAccumMs += dtMs;
             mHoldTotalMs += dtMs;
+            var curTwSec = (mStillAccumMs / 1000).toNumber();
+            if (curTwSec > prevTwSec
+                && curTwSec != mLastFiredHoldCueSec
+                && MobilityMode.isHoldMilestoneSecond(curTwSec, cueSchedule)) {
+                mLastFiredHoldCueSec = curTwSec;
+                mPendingMilestoneSec = curTwSec;
+            }
             return;
         }
 
@@ -592,20 +625,23 @@ class MobilityEngine {
         }
     }
 
-    // Ingests raw 1-ms beat-to-beat R-R intervals from HRM 600 using our 3-layer Split-Beat + Asymmetric Filter DSP.
+    public function onStreamGap() as Void {
+        mRrFilter.onStreamGap();
+        mPrevValidRr = null;
+    }
+
+    public function hasFreshRrStream(nowMs as Number) as Boolean {
+        return mRrFilter.hasFreshStream(nowMs, RR_STALE_MS);
+    }
+
+    // Ingests raw 1-ms beat-to-beat R-R intervals from HRM 600 using shared RrArtifactFilter DSP.
     public function onRrIntervals(intervalsMs as Array<Number>, nowMs as Number) as Void {
         if (intervalsMs.size() == 0) {
             return;
         }
         if (mLastRrAtMs != null && Fmt.elapsedMs(nowMs, mLastRrAtMs) > 4500) {
+            mRrFilter.reset();
             mPrevValidRr = null;
-            mRecentCount = 0;
-            mRecentHead = 0;
-            mConsecutiveRejects = 0;
-            mLastRejectedRr = null;
-            mPendingShortRr = null;
-            mPendingShortAtMs = null;
-            mConsecutiveRecombines = 0;
             mMed3Count = 0;
             mMed3Head = 0;
         }
@@ -613,83 +649,14 @@ class MobilityEngine {
         var addedDiff = false;
 
         for (var i = 0; i < intervalsMs.size(); i++) {
-            var rr = intervalsMs[i];
-            if (rr < 140 || rr > RR_MAX_MS) {
-                mPendingShortRr = null;
-                mPendingShortAtMs = null;
+            var clean = mRrFilter.ingest(intervalsMs[i], nowMs);
+            if (clean == null) {
+                if (mRrFilter.lastOutcome() == RrArtifactFilter.RESULT_REJECTED) {
+                    mPrevValidRr = null;
+                }
                 continue;
             }
-
-            // Layer 1: Anti-Harmonic Split-Beat Recombiner (>= 3-beat anchor + < 2 consecutive recombines)
-            var anchor = (mRecentCount >= 3) ? medianOfRecentRr() : 0;
-            var hasAnchor = (anchor > 0);
-            var streamLive = (mLastRrAtMs != null && Fmt.elapsedMs(nowMs, mLastRrAtMs) <= 3500);
-            var canRecombine = (rr < RR_MIN_MS) || (mConsecutiveRecombines < 3);
-            if (mPendingShortRr != null) {
-                if (!hasAnchor || mPendingShortAtMs == null || Fmt.elapsedMs(nowMs, mPendingShortAtMs) > 1600) {
-                    mPendingShortRr = null;
-                    mPendingShortAtMs = null;
-                } else {
-                    var wasSubMin = ((mPendingShortRr as Number) < RR_MIN_MS);
-                    var sumRr = (mPendingShortRr as Number) + rr;
-                    var ancF = anchor.toFloat();
-                    if (sumRr.toFloat() < ancF * 0.74f) {
-                        mPendingShortRr = sumRr;
-                        mPendingShortAtMs = nowMs;
-                        continue;
-                    }
-                    mPendingShortRr = null;
-                    mPendingShortAtMs = null;
-                    if (sumRr.toFloat() >= ancF * 0.74f && sumRr.toFloat() <= ancF * 1.34f && (wasSubMin || mConsecutiveRecombines < 3)) {
-                        rr = sumRr;
-                        if (!wasSubMin) {
-                            mConsecutiveRecombines += 1;
-                        }
-                    } else if (rr < RR_MIN_MS) {
-                        continue;
-                    }
-                }
-            } else if (streamLive && hasAnchor && canRecombine && rr.toFloat() < anchor.toFloat() * 0.74f) {
-                mPendingShortRr = rr;
-                mPendingShortAtMs = nowMs;
-                continue;
-            } else {
-                mConsecutiveRecombines = 0;
-            }
-
-            if (rr < RR_MIN_MS || rr > RR_MAX_MS) {
-                continue;
-            }
-
-            // Layer 2: Asymmetric physiological step/median filter + 4-beat consistent re-anchor
-            if (!passesMedianArtifactFilter(rr)) {
-                if (mLastRejectedRr != null) {
-                    var lastRejF = (mLastRejectedRr as Number).toFloat();
-                    var rejDiff = (rr - (mLastRejectedRr as Number)).abs().toFloat();
-                    if ((rejDiff / lastRejF) <= 0.15f) {
-                        mConsecutiveRejects += 1;
-                    } else {
-                        mConsecutiveRejects = 1;
-                    }
-                } else {
-                    mConsecutiveRejects = 1;
-                }
-                mLastRejectedRr = rr;
-                if (mConsecutiveRejects < 4) {
-                    continue;
-                }
-                mRecentCount = 0;
-                mRecentHead = 0;
-                mMed3Count = 0;
-                mMed3Head = 0;
-                mPrevValidRr = null;
-                mDisplayBpm = null;
-                mConsecutiveRecombines = 0;
-            }
-            mConsecutiveRejects = 0;
-            mLastRejectedRr = null;
-
-            pushRecentRr(rr);
+            var rr = clean as Number;
             var med3Rr = pushAndGetMedian3Rr(rr);
             mLastRrAtMs = nowMs;
 
@@ -709,7 +676,8 @@ class MobilityEngine {
                 } else {
                     mHoldSlowBpm = 0.20f * med3Bpm + 0.80f * (mHoldSlowBpm as Float);
                 }
-                if (mStillAccumMs <= 6500) {
+                // Lock hold baseline strictly over 5..15s so initial post-movement / supine orthostatic drop never spoofs release!
+                if (mStillAccumMs >= 5000 && mStillAccumMs <= 15000) {
                     mHoldStartBpmSum += med3Bpm;
                     mHoldStartBpmCount += 1;
                     mHoldStartBpm = mHoldStartBpmSum / mHoldStartBpmCount.toFloat();
@@ -720,7 +688,7 @@ class MobilityEngine {
             mBpmSum += med3Bpm;
             mBpmCount += 1;
 
-            if (mPrevValidRr != null) {
+            if (mRrFilter.lastBeatWasAdjacent() && mPrevValidRr != null) {
                 var prev = mPrevValidRr as Number;
                 var delta = (rr - prev).toFloat();
                 var ratio = (delta < 0.0f ? -delta : delta) / prev.toFloat();
@@ -786,12 +754,12 @@ class MobilityEngine {
             return;
         }
 
-        if (mHoldStartBpm == null && mDisplayBpm != null && mStillAccumMs <= 8000) {
+        if (mHoldStartBpm == null && mDisplayBpm != null && mStillAccumMs >= 5000 && mStillAccumMs <= 15000) {
             mHoldStartBpm = mDisplayBpm;
             mHoldSlowBpm = mDisplayBpm;
             mHoldMinBpm = mDisplayBpm;
         }
-        if (mHoldStartRmssd == null && mLiveRmssd != null && mStillAccumMs <= 10000) {
+        if (mHoldStartRmssd == null && mLiveRmssd != null && mStillAccumMs >= 5000 && mStillAccumMs <= 15000) {
             mHoldStartRmssd = mLiveRmssd;
             mHoldPeakRmssd = mLiveRmssd;
         }
@@ -808,13 +776,14 @@ class MobilityEngine {
             }
         }
 
-        // Require >= 10s (spanning >1 complete respiratory cycle) before scoring autonomic release vs guarding
-        if (mStillAccumMs < 10000) {
+        // Wait >= 20s (after 5-15s orthostatic settling baseline) before scoring autonomic stretch release vs guarding
+        if (mStillAccumMs < 20000) {
             mReleaseState = RELEASE_SETTLING;
             return;
         }
 
         var highTremor = (mHoldTremorMg != null && (mHoldTremorMg as Number) >= 32);
+        var isIsometricMode = (mMode == MobilityMode.MODE_CALISTHENICS || mMode == MobilityMode.MODE_YOGA_FLOW);
         if (mHoldStartBpm != null && evalBpm != null) {
             var hrDelta = (evalBpm as Float) - (mHoldStartBpm as Float);
             var rmssdGain = (mHoldStartRmssd != null && mLiveRmssd != null)
@@ -822,7 +791,7 @@ class MobilityEngine {
                 : 0;
 
             if (hrDelta >= 4.0f || highTremor) {
-                mReleaseState = RELEASE_GUARDING;
+                mReleaseState = isIsometricMode ? RELEASE_ISO_LOAD : RELEASE_GUARDING;
                 return;
             }
             // Multi-breath cycle-smoothed HR drop <= -3.0 BPM (or sustained +6 ms rMSSD gain without HR climb)
@@ -833,13 +802,13 @@ class MobilityEngine {
                 }
                 return;
             }
-            // Already-calm low-HR parasympathetic hold with rock-steady low tremor (<= 16 mG) after >= 18s
-            if (!highTremor && hrDelta <= -1.0f && mStillAccumMs >= 18000
+            // Already-calm low-HR parasympathetic hold with rock-steady low tremor (<= 16 mG) after >= 24s
+            if (!highTremor && hrDelta <= -1.0f && mStillAccumMs >= 24000
                 && (mHoldTremorMg == null || (mHoldTremorMg as Number) <= 16)) {
                 mHoldAchievedRelease = true;
             }
         } else if (highTremor) {
-            mReleaseState = RELEASE_GUARDING;
+            mReleaseState = isIsometricMode ? RELEASE_ISO_LOAD : RELEASE_GUARDING;
             return;
         }
 
@@ -887,53 +856,6 @@ class MobilityEngine {
         }
         var pct = Fmt.round((hSum / LN_72) * 100.0f);
         mCachedEntropyPct = Fmt.clampInt(pct, 0, 100);
-    }
-
-    private function passesMedianArtifactFilter(rr as Number) as Boolean {
-        var rrF = rr.toFloat();
-        if (mPrevValidRr != null) {
-            var prevF = (mPrevValidRr as Number).toFloat();
-            if (rrF < prevF * 0.74f || rrF > prevF * 1.42f) {
-                return false;
-            }
-        }
-        if (mRecentCount < 3) {
-            return true;
-        }
-        var med = medianOfRecentRr();
-        if (med <= 0) {
-            return true;
-        }
-        var medF = med.toFloat();
-        return (rrF >= medF * 0.66f) && (rrF <= medF * 1.58f);
-    }
-
-    private function medianOfRecentRr() as Number {
-        var n = mRecentCount;
-        if (n <= 0) {
-            return 0;
-        }
-        for (var i = 0; i < n; i++) {
-            mSortTmp[i] = mRecentRr[i];
-        }
-        for (var a = 1; a < n; a++) {
-            var key = mSortTmp[a];
-            var b = a - 1;
-            while (b >= 0 && mSortTmp[b] > key) {
-                mSortTmp[b + 1] = mSortTmp[b];
-                b -= 1;
-            }
-            mSortTmp[b + 1] = key;
-        }
-        return mSortTmp[n / 2];
-    }
-
-    private function pushRecentRr(rr as Number) as Void {
-        mRecentRr[mRecentHead] = rr;
-        mRecentHead = (mRecentHead + 1) % 5;
-        if (mRecentCount < 5) {
-            mRecentCount += 1;
-        }
     }
 
     private function pushAndGetMedian3Rr(rr as Number) as Number {

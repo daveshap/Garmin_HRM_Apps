@@ -39,54 +39,27 @@ module Pal {
 }
 
 module Fmt {
-    // Wraparound-safe elapsed milliseconds from `startMs` to `nowMs`.
-    // `System.getTimer()` is a signed 32-bit integer that wraps negative after 24.85 days uptime.
     function elapsedMs(nowMs as Number, startMs as Number?) as Number {
-        if (startMs == null) {
-            return 2147483647;
-        }
-        var diff64 = (nowMs.toLong() - (startMs as Number).toLong()) & 0xFFFFFFFFL;
-        if (diff64 >= 0x80000000L) {
-            return 0;
-        }
-        return diff64.toNumber();
+        return CoreFmt.elapsedMs(nowMs, startMs);
     }
 
     function round(x as Float or Double) as Number {
-        return (x >= 0.0) ? (x + 0.5).toNumber() : (x - 0.5).toNumber();
+        return CoreFmt.round(x);
     }
 
     function clampFloat(x as Float, lo as Float, hi as Float) as Float {
-        if (x < lo) { return lo; }
-        if (x > hi) { return hi; }
-        return x;
+        return CoreFmt.clampFloat(x, lo, hi);
     }
 
     function clampInt(x as Number, lo as Number, hi as Number) as Number {
-        if (x < lo) { return lo; }
-        if (x > hi) { return hi; }
-        return x;
+        return CoreFmt.clampInt(x, lo, hi);
     }
 
     function timerMS(totalSec as Number) as String {
-        var s = (totalSec < 0) ? 0 : totalSec;
-        var hrs = s / 3600;
-        var mins = (s % 3600) / 60;
-        var secs = s % 60;
-        if (hrs > 0) {
-            return hrs.toString() + ":" + mins.format("%02d") + ":" + secs.format("%02d");
-        }
-        return mins.toString() + ":" + secs.format("%02d");
+        return CoreFmt.timerMS(totalSec);
     }
 
     function signedIntStr(val as Number?) as String {
-        if (val == null) {
-            return "--";
-        }
-        var v = val as Number;
-        if (v > 0) {
-            return "+" + v.toString();
-        }
-        return v.toString();
+        return CoreFmt.signedIntStr(val);
     }
 }

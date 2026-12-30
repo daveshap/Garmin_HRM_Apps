@@ -64,16 +64,18 @@ function stepTrackerExcludesPausedStepsAndNeverFabricatesZeroGradeOrSteps(logger
     }
     Test.assert(st.gradePercentRounded() == null);
 
-    // User pauses and walks 200 steps around rest stop -> excluded!
+    // User pauses and rides a lift or walks around rest stop -> excluded AND history cleared so resume never spikes grade!
     st.onPause();
     st.onActiveTick(5255, 42.5f, 104.2f, 40);
     Test.assertEqual(st.totalSteps(), 55);
 
-    // Resume at 5255, walk 30 more steps + midnight rollover -> 12
+    // Resume at 5255 at a different altitude (130m): first post-resume tick must NOT compute fake cliff grade against pre-pause 104.2m!
     st.onStartOrResume(5255, 42.5f);
-    st.onActiveTick(5285, 65.0f, 106.0f, 50);
+    st.onActiveTick(5285, 65.0f, 130.0f, 50);
     Test.assertEqual(st.totalSteps(), 85);
-    st.onActiveTick(12, 74.0f, 107.0f, 60);
+    Test.assert(st.gradePercentRounded() == null);
+    Test.assert(st.verticalSpeed(true) == null);
+    st.onActiveTick(12, 74.0f, 130.9f, 60);
     Test.assertEqual(st.totalSteps(), 97);
     return true;
 }

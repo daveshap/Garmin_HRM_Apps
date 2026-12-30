@@ -30,6 +30,11 @@ class CyclingApp extends Application.AppBase {
         mSession.setAppActive(true);
     }
 
+    // CIQ 5.0+ native FR965 display-mode transition hook (wakes sleeping Lobby on wrist raise).
+    public function onDisplayModeChanged() as Void {
+        mSession.onDisplayModeChanged();
+    }
+
     public function getInitialView() as [WatchUi.Views] or [WatchUi.Views, WatchUi.InputDelegates] {
         return [
             new CyclingView(mSession),

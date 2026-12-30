@@ -65,6 +65,8 @@ class StepSegmentTracker {
     public function onPause() as Void {
         mActive = false;
         mPrevDailySteps = null;
+        mHistHead = 0;
+        mHistCount = 0;
         mGradePct = null;
         mVertSpeedMph = null;
     }

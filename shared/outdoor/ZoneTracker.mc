@@ -1,10 +1,11 @@
 import Toybox.Lang;
 import Toybox.UserProfile;
 
-// Personal 5-Zone Biking HR calculator and cumulative time + distance accumulator.
-// Reads FR965 HR_ZONE_SPORT_BIKING thresholds first, with fallback to GENERIC then RUNNING.
-// NEVER substitutes fictional hardcoded zones if UserProfile thresholds are unavailable.
+// Canonical Personal 5-Zone HR Calculator & Cumulative Time + Distance Accumulator (shared across outdoor apps).
+// Parameterized by preferred HR_ZONE_SPORT_* (e.g., BIKING -> GENERIC -> RUNNING for Cycling,
+// GENERIC -> RUNNING for Walk/Hike) with zero fabricated fallback zones when profile data is absent.
 class ZoneTracker {
+    private var mPreferredSport as UserProfile.SportHrZone;
     private var mThresholds as Array<Number>;
     private var mHasValidZones as Boolean = false;
     private var mZoneSec as Array<Number>;
@@ -14,6 +15,7 @@ class ZoneTracker {
     private var mTrackedSec as Number = 0;
 
     public function initialize(customThresholds as Array<Number>?) {
+        mPreferredSport = UserProfile.HR_ZONE_SPORT_GENERIC;
         mThresholds = [0, 0, 0, 0, 0, 0];
         mZoneSec = [0, 0, 0, 0, 0, 0];
         mZoneDistM = [0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f];
@@ -25,6 +27,11 @@ class ZoneTracker {
             loadFromProfile();
         }
         reset();
+    }
+
+    public function setPreferredSport(preferredSport as UserProfile.SportHrZone) as Void {
+        mPreferredSport = preferredSport;
+        loadFromProfile();
     }
 
     public static function isValidThresholds(arr as Array<Number>?) as Boolean {
@@ -51,23 +58,27 @@ class ZoneTracker {
     public function loadFromProfile() as Void {
         try {
             if (Toybox has :UserProfile) {
-                var zBike = UserProfile.getHeartRateZones(UserProfile.HR_ZONE_SPORT_BIKING);
-                if (isValidThresholds(zBike)) {
-                    copyThresholds(zBike);
+                var zPref = UserProfile.getHeartRateZones(mPreferredSport);
+                if (isValidThresholds(zPref)) {
+                    copyThresholds(zPref);
                     mHasValidZones = true;
                     return;
                 }
-                var zGen = UserProfile.getHeartRateZones(UserProfile.HR_ZONE_SPORT_GENERIC);
-                if (isValidThresholds(zGen)) {
-                    copyThresholds(zGen);
-                    mHasValidZones = true;
-                    return;
+                if (mPreferredSport != UserProfile.HR_ZONE_SPORT_GENERIC) {
+                    var zGen = UserProfile.getHeartRateZones(UserProfile.HR_ZONE_SPORT_GENERIC);
+                    if (isValidThresholds(zGen)) {
+                        copyThresholds(zGen);
+                        mHasValidZones = true;
+                        return;
+                    }
                 }
-                var zRun = UserProfile.getHeartRateZones(UserProfile.HR_ZONE_SPORT_RUNNING);
-                if (isValidThresholds(zRun)) {
-                    copyThresholds(zRun);
-                    mHasValidZones = true;
-                    return;
+                if (mPreferredSport != UserProfile.HR_ZONE_SPORT_RUNNING) {
+                    var zRun = UserProfile.getHeartRateZones(UserProfile.HR_ZONE_SPORT_RUNNING);
+                    if (isValidThresholds(zRun)) {
+                        copyThresholds(zRun);
+                        mHasValidZones = true;
+                        return;
+                    }
                 }
             }
         } catch (e) {
@@ -90,6 +101,11 @@ class ZoneTracker {
 
     public function thresholds() as Array<Number> {
         return mThresholds;
+    }
+
+    // Personal Zone 1 ceiling BPM (used by DfaStaminaEngine to neutralize the Zone-1 RSA paradox).
+    public function zone1CeilingBpm() as Number? {
+        return mHasValidZones ? mThresholds[1] : null;
     }
 
     public function zoneForBpm(bpm as Number?) as Number {

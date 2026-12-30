@@ -42,18 +42,20 @@ class CyclingSession {
     public static const SUMMARY_CARDIO = 2; // AAR Page 3/3: Recorded HR Curve + Avg/Max HR, Ascent & Durability
     public static const SUMMARY_PAGE_COUNT = 3;
 
-    public static const DISPLAY_HIGH_POWER = 0;
-    public static const DISPLAY_LOW_POWER  = 1;
-    public static const DISPLAY_OFF        = 2;
-    public static const LOW_POWER_REDRAW_PERIOD_SEC = 5;
+    public static const DISPLAY_HIGH_POWER = DisplayPowerGuard.DISPLAY_HIGH_POWER;
+    public static const DISPLAY_LOW_POWER  = DisplayPowerGuard.DISPLAY_LOW_POWER;
+    public static const DISPLAY_OFF        = DisplayPowerGuard.DISPLAY_OFF;
+    public static const LOW_POWER_REDRAW_PERIOD_SEC = DisplayPowerGuard.LOW_POWER_REDRAW_PERIOD_SEC;
 
-    public static const ONBOARD_SUPPRESS_WATCHDOG_MS     = 3500;
-    public static const ONBOARD_SUPPRESS_PROVE_WINDOW_MS = 10000;
+    public static const ONBOARD_SUPPRESS_WATCHDOG_MS     = SensorPowerController.ONBOARD_SUPPRESS_WATCHDOG_MS;
+    public static const ONBOARD_SUPPRESS_PROVE_WINDOW_MS = SensorPowerController.ONBOARD_SUPPRESS_PROVE_WINDOW_MS;
     public static const POST_SAVE_SETTLE_DELAY_MS        = 2500;
 
     // ENG-022 Backlight safety window: strictly < 60s Garmin BacklightOnTooLongException ceiling
-    public static const KEEP_AWAKE_MAX_WINDOW_MS = 48000;
-    public static const KEEP_AWAKE_PULSE_MS      = 3000;
+    public static const KEEP_AWAKE_MAX_WINDOW_MS = DisplayPowerGuard.KEEP_AWAKE_MAX_WINDOW_MS;
+    public static const KEEP_AWAKE_PULSE_MS      = DisplayPowerGuard.KEEP_AWAKE_PULSE_INTERVAL_MS;
+    public static const LOBBY_IDLE_SLEEP_MS       = DisplayPowerGuard.LOBBY_IDLE_SLEEP_MS;
+    public static const LOBBY_IDLE_AWAKE_SLEEP_MS = DisplayPowerGuard.LOBBY_IDLE_AWAKE_SLEEP_MS;
     public static const WEATHER_REFRESH_SEC      = 60;
     public static const WEATHER_MAX_AGE_SEC      = 7200;
 
@@ -67,8 +69,12 @@ class CyclingSession {
     public var hrSeries as FullSeriesBuffer;
     public var elevSeries as FullSeriesBuffer;
     public var strainSeries as FullSeriesBuffer;
-    public var cardio as CardioRespEngine;
+    public var cardio as DfaStaminaEngine;
     public var power as CyclingPowerEngine;
+
+    private var mPowerGuard as DisplayPowerGuard;
+    private var mSensorCtrl as SensorPowerController;
+    private var mGps as SatIqGpsAdapter;
 
     private var mUiTimer as Timer.Timer;
     private var mPostSaveTimer as Timer.Timer;
@@ -77,11 +83,6 @@ class CyclingSession {
     private var mUiTimerRunning as Boolean = false;
     private var mPostSaveTimerRunning as Boolean = false;
     private var mPostSaveStep as Number = 0;
-    private var mGpsEnabled as Boolean = false;
-    private var mSensorsEnabled as Boolean = false;
-    private var mOnboardHrSuppressed as Boolean = false;
-    private var mOnboardSuppressedAtMs as Number? = null;
-    private var mOnboardSuppressionBlocked as Boolean = false;
     private var mHighRateListenerActive as Boolean = false;
 
     private var mMode as Number = MODE_ROAD;
@@ -93,11 +94,7 @@ class CyclingSession {
     private var mSummaryPage as Number = SUMMARY_TOTALS;
 
     private var mDisplayTickCount as Number = 0;
-    private var mLastDisplayMode as Number = DISPLAY_HIGH_POWER;
     private var mLastHrmState as Number = HrmManager.STATE_SEARCHING;
-    private var mLastUserInteractAtMs as Number? = null;
-    private var mLastBacklightPulseAtMs as Number? = null;
-    private var mBacklightCooldownBlocked as Boolean = false;
     private var mArmWristStartAtMs as Number? = null;
 
     private var mSession as ActivityRecording.Session? = null;
@@ -106,17 +103,14 @@ class CyclingSession {
     private var mFitHrvField as FitContributor.Field? = null;
     private var mFitDurabilityField as FitContributor.Field? = null;
 
-    // Live GPS, barometer & weather caches
-    private var mGpsQuality as Position.Quality = Position.QUALITY_NOT_AVAILABLE;
-    private var mPosSpeedMps as Float? = null;
-    private var mPosHeadingRad as Float? = null;
-    private var mPosAltM as Float? = null;
+    // Live barometer & weather caches
     private var mLastBaroAltAtMs as Number? = null;
     private var mBaroAltM as Float? = null;
     private var mAmbientPressurePa as Float? = null;
     private var mSensorPowerW as Number? = null;
     private var mSensorCadenceRpm as Number? = null;
     private var mLastSensorPwrAtMs as Number? = null;
+    private var mLastSensorCadAtMs as Number? = null;
 
     private var mLastWeatherCheckSec as Number = -1;
     private var mWxTempC as Float? = null;
@@ -127,16 +121,13 @@ class CyclingSession {
     // Live sanitized HR & workout accumulators
     private var mActiveSeconds as Number = 0;
     private var mPrevElapsedDistM as Float = 0.0f;
-    private var mSystemHr as Number? = null;
-    private var mLastSystemHrMs as Number? = null;
-    private var mLastSanitizeAttemptMs as Number? = null;
-    private var mHrJumpGraceUntilMs as Number? = null;
-    private var mSysHrUpRejectCount as Number = 0;
-    private var mSysHrDownRejectCount as Number = 0;
-    private var mPendingDownHr as Number? = null;
+    private var mHrSanitizer as HrSanitizer;
     private var mAvgHrSum as Number = 0;
     private var mAvgHrCount as Number = 0;
     private var mMaxHr as Number = 0;
+    private var mLastPowerWritten as Number = -1;
+    private var mLastStrainWritten as Number = -1;
+    private var mLastHrvWritten as Number = -1;
     private var mLastDurabilityWritten as Number = -1;
 
     // Saved After-Action Summary snapshot (strictly real measured / native Garmin fields)
@@ -157,11 +148,17 @@ class CyclingSession {
     public function initialize() {
         hrm = new HrmManager();
         zones = new ZoneTracker(null);
+        zones.setPreferredSport(UserProfile.HR_ZONE_SPORT_BIKING);
         hrSeries = new FullSeriesBuffer();
         elevSeries = new FullSeriesBuffer();
         strainSeries = new FullSeriesBuffer();
-        cardio = new CardioRespEngine();
+        cardio = new DfaStaminaEngine();
+        cardio.setEasyHrFloorBpm(zones.zone1CeilingBpm());
         power = new CyclingPowerEngine();
+        mHrSanitizer = new HrSanitizer();
+        mPowerGuard = new DisplayPowerGuard(false);
+        mSensorCtrl = new SensorPowerController();
+        mGps = new SatIqGpsAdapter();
         mUiTimer = new Timer.Timer();
         mPostSaveTimer = new Timer.Timer();
 
@@ -192,10 +189,15 @@ class CyclingSession {
         try {
             if (Toybox has :UserProfile) {
                 var prof = UserProfile.getProfile();
-                if (prof != null && prof.weight != null) {
-                    var kg = (prof.weight as Number).toFloat() / 1000.0f;
-                    if (kg >= 35.0f && kg <= 180.0f) {
-                        mRiderKg = kg;
+                if (prof != null) {
+                    if (prof.weight != null) {
+                        var kg = (prof.weight as Number).toFloat() / 1000.0f;
+                        if (kg >= 35.0f && kg <= 180.0f) {
+                            mRiderKg = kg;
+                        }
+                    }
+                    if ((prof has :restingHeartRate) && prof.restingHeartRate != null) {
+                        power.setRestingHr(prof.restingHeartRate as Number);
                     }
                 }
             }
@@ -209,7 +211,7 @@ class CyclingSession {
 
     public static function teBenefitLabel(teVal as Float) as String {
         if (teVal < 0.0f) { return "UNAVAILABLE"; }
-        if (teVal < 1.0f) { return "RECOVERY"; }
+        if (teVal < 1.0f) { return "NO BENEFIT"; }
         if (teVal < 2.0f) { return "MINOR"; }
         if (teVal < 3.0f) { return "MAINTAINING"; }
         if (teVal < 4.0f) { return "IMPROVING"; }
@@ -223,33 +225,15 @@ class CyclingSession {
         prevDisplayMode as Number,
         hrmStateChanged as Boolean
     ) as Boolean {
-        if (displayMode == DISPLAY_OFF) {
-            return false;
-        }
-        if (displayMode == DISPLAY_LOW_POWER) {
-            if (prevDisplayMode != DISPLAY_LOW_POWER || hrmStateChanged) {
-                return true;
-            }
-            return (tickCounter % LOW_POWER_REDRAW_PERIOD_SEC) == 0;
-        }
-        return true;
+        return DisplayPowerGuard.shouldRequestDisplayUpdate(displayMode, tickCounter, prevDisplayMode, hrmStateChanged);
     }
 
     public static function currentSystemDisplayMode() as Number {
-        if (System has :getDisplayMode) {
-            var mode = System.getDisplayMode();
-            if (mode == System.DISPLAY_MODE_OFF) {
-                return DISPLAY_OFF;
-            }
-            if (mode == System.DISPLAY_MODE_LOW_POWER) {
-                return DISPLAY_LOW_POWER;
-            }
-        }
-        return DISPLAY_HIGH_POWER;
+        return DisplayPowerGuard.currentSystemDisplayMode();
     }
 
     public function displayMode() as Number {
-        return currentSystemDisplayMode();
+        return DisplayPowerGuard.currentSystemDisplayMode();
     }
 
     public function setAppActive(active as Boolean) as Void {
@@ -264,10 +248,10 @@ class CyclingSession {
             return;
         }
         var nowMs = System.getTimer();
-        mLastUserInteractAtMs = nowMs;
-        mBacklightCooldownBlocked = false;
+        mPowerGuard.noteRealUserInteraction(nowMs, false);
+        mPowerGuard.resetKeepAwake();
         if (mPhase == PHASE_LOBBY) {
-            mLobbySleeping = false;
+            mPowerGuard.setLobbySleeping(false);
             if (!mServicesRunning) {
                 startAppServices();
             }
@@ -278,38 +262,43 @@ class CyclingSession {
         WatchUi.requestUpdate();
     }
 
-    public function notifyUserInteraction(nowMs as Number) as Void {
-        mLastUserInteractAtMs = nowMs;
-        mBacklightCooldownBlocked = false;
-        if (mPhase == PHASE_LOBBY && mLobbySleeping) {
-            mLobbySleeping = false;
-            if (mAppActive && !mServicesRunning) {
-                startAppServices();
-            }
+    public function onDisplayModeChanged() as Void {
+        var nowMs = System.getTimer();
+        var wokeLobby = mPowerGuard.onDisplayModeChanged(nowMs, mPhase == PHASE_LOBBY);
+        if (wokeLobby && mAppActive && !mServicesRunning) {
+            startAppServices();
+        }
+        if (mAppActive) {
             WatchUi.requestUpdate();
         }
     }
 
-    private var mLobbySleeping as Boolean = false;
-    public static const LOBBY_IDLE_SLEEP_MS = 180000;
-    public static const LOBBY_IDLE_AWAKE_SLEEP_MS = 300000;
+    public function notifyUserInteraction(nowMs as Number) as Boolean {
+        var wokeLobby = mPowerGuard.noteRealUserInteraction(nowMs, mPhase == PHASE_LOBBY);
+        if (wokeLobby) {
+            if (mAppActive && !mServicesRunning) {
+                startAppServices();
+            }
+            WatchUi.requestUpdate();
+            return true;
+        }
+        if (mPhase == PHASE_SAVED) {
+            mPowerGuard.bumpSavedAutoExit(method(:onSavedAutoExit));
+            return false;
+        }
+        mPowerGuard.pulseOnUserInteraction(nowMs, mAppActive, mMaxAwakeEnabled, mPhase == PHASE_ACTIVE);
+        return false;
+    }
 
     public function isLobbySleeping() as Boolean {
-        return mLobbySleeping;
+        return mPowerGuard.isLobbySleeping();
     }
 
     public function checkLobbyIdleSleep(nowMs as Number, dispMode as Number) as Boolean {
         if (mPhase != PHASE_LOBBY || !mServicesRunning) {
             return false;
         }
-        if (mLastUserInteractAtMs == null) {
-            mLastUserInteractAtMs = nowMs;
-            return false;
-        }
-        var idleMs = Fmt.elapsedMs(nowMs, mLastUserInteractAtMs as Number);
-        var limitMs = (dispMode == DISPLAY_HIGH_POWER) ? LOBBY_IDLE_AWAKE_SLEEP_MS : LOBBY_IDLE_SLEEP_MS;
-        if (idleMs >= limitMs) {
-            mLobbySleeping = true;
+        if (mPowerGuard.checkLobbyIdleSleep(nowMs, dispMode, mServicesRunning)) {
             shutdownRuntimeHardware();
             WatchUi.requestUpdate();
             return true;
@@ -317,20 +306,80 @@ class CyclingSession {
         return false;
     }
 
+    public function manageScreenKeepAwake(nowMs as Number, dispMode as Number, prevDispMode as Number) as Void {
+        mPowerGuard.manageKeepAwake(nowMs, dispMode, prevDispMode, mAppActive, mMaxAwakeEnabled, mPhase == PHASE_ACTIVE);
+    }
+
+    private function onPausedInactivityTimeout() as Void {
+        mGps.disable();
+        hrm.suspendPassiveRadios();
+        DisplayPowerGuard.fireStillExercisingAlert();
+        WatchUi.requestUpdate();
+    }
+
+    public function isPausePromptPending() as Boolean {
+        return mPowerGuard.isPausePromptPending();
+    }
+
+    public function acknowledgeStillExercising() as Void {
+        var nowMs = System.getTimer();
+        mPowerGuard.acknowledgeStillExercising(nowMs);
+        if (mAppActive && mServicesRunning && mPhase == PHASE_PAUSED) {
+            if (!mGps.isEnabled()) {
+                mGps.enable(method(:onPositionEvent));
+            }
+            if (!hrm.isRadioActive()) {
+                hrm.setWorkoutPaused(true);
+                hrm.startListening();
+            }
+        }
+        WatchUi.requestUpdate();
+    }
+
+    public function onSavedAutoExit() as Void {
+        if (mPhase == PHASE_SAVED) {
+            stopAppServices();
+            System.exit();
+        }
+    }
+
+    public function isSavedAutoExitArmed() as Boolean {
+        return mPowerGuard.isSavedAutoExitArmed();
+    }
+
+    public function checkPausedInactivityForTest(nowMs as Number) as Boolean {
+        if (mPhase != PHASE_PAUSED) {
+            return false;
+        }
+        if (mPowerGuard.checkPausedTimeout(nowMs)) {
+            onPausedInactivityTimeout();
+            return true;
+        }
+        return false;
+    }
+
+    public function backlightPulseCountForTest() as Number { return mPowerGuard.backlightPulseCount(); }
+    public function isKeepAwakeCoolingDownForTest() as Boolean { return mPowerGuard.isCoolingDown(); }
+
     // --- Hardware Lifecycle ---
 
     public function startAppServices() as Void {
-        if (mPhase == PHASE_SAVED) {
+        if (!mAppActive || mPhase == PHASE_SAVED) {
             return;
         }
-        mLobbySleeping = false;
-        enableCyclingSensors();
-        enableSatIqGps();
+        mPowerGuard.setLobbySleeping(false);
+        mSensorCtrl.enable([
+            Sensor.SENSOR_HEARTRATE,
+            Sensor.SENSOR_BIKECADENCE,
+            Sensor.SENSOR_BIKEPOWER,
+            Sensor.SENSOR_BIKESPEED
+        ] as Array<Sensor.SensorType>, method(:onSensorEvent));
+        mGps.enable(method(:onPositionEvent));
         hrm.setWorkoutPaused(mPhase == PHASE_PAUSED);
         hrm.startListening();
         var nowMs = System.getTimer();
-        mHrJumpGraceUntilMs = nowMs + 5000;
-        notifyUserInteraction(nowMs);
+        mHrSanitizer.armGrace(nowMs, HrSanitizer.DEFAULT_GRACE_MS);
+        mPowerGuard.noteRealUserInteraction(nowMs, false);
         refreshWeatherIfNeeded(true);
         syncBeatIntervalListener();
         if (!mUiTimerRunning) {
@@ -347,8 +396,13 @@ class CyclingSession {
         }
         stopPostSaveTimer();
         unregisterBeatIntervalListener();
-        disableCyclingSensors();
-        disableGps();
+        mSensorCtrl.disable();
+        mSensorPowerW = null;
+        mLastSensorPwrAtMs = null;
+        mSensorCadenceRpm = null;
+        mLastSensorCadAtMs = null;
+        mHrSanitizer.reset();
+        mGps.disable();
         hrm.stopListening();
         mServicesRunning = false;
     }
@@ -364,6 +418,8 @@ class CyclingSession {
     }
 
     public function stopAppServices() as Void {
+        mPowerGuard.cancelSavedAutoExit();
+        mPowerGuard.onLeavePaused();
         // Hotkey-exit auto-save guard (ENG-018): save >= 10s rides, discard accidental < 10s starts
         if (mSession != null) {
             try {
@@ -373,18 +429,12 @@ class CyclingSession {
                     if (mSession.isRecording()) {
                         mSession.stop();
                     }
-                    mSession.save();
+                    FitFieldWriter.safeSaveOrDiscard(mSession);
                 } else {
-                    if (mSession.isRecording()) {
-                        mSession.stop();
-                    }
-                    mSession.discard();
+                    FitFieldWriter.safeDiscard(mSession);
                 }
             } catch (e) {
-                try {
-                    if (mSession != null) { mSession.discard(); }
-                } catch (e2) {
-                }
+                FitFieldWriter.safeDiscard(mSession);
             }
             mSession = null;
             clearFitFieldHandles();
@@ -397,30 +447,6 @@ class CyclingSession {
         mFitStrainField = null;
         mFitHrvField = null;
         mFitDurabilityField = null;
-    }
-
-    private function enableCyclingSensors() as Void {
-        if (mSensorsEnabled) {
-            return;
-        }
-        try {
-            Sensor.setEnabledSensors([
-                Sensor.SENSOR_HEARTRATE,
-                Sensor.SENSOR_BIKECADENCE,
-                Sensor.SENSOR_BIKEPOWER,
-                Sensor.SENSOR_BIKESPEED
-            ] as Array<Sensor.SensorType>);
-            Sensor.enableSensorEvents(method(:onSensorEvent));
-            mSensorsEnabled = true;
-        } catch (e) {
-            try {
-                Sensor.setEnabledSensors([Sensor.SENSOR_HEARTRATE] as Array<Sensor.SensorType>);
-                Sensor.enableSensorEvents(method(:onSensorEvent));
-                mSensorsEnabled = true;
-            } catch (e2) {
-                mSensorsEnabled = false;
-            }
-        }
     }
 
     public function onSensorEvent(info as Sensor.Info) as Void {
@@ -441,138 +467,26 @@ class CyclingSession {
         }
         if (info.cadence != null && (info.cadence as Number) >= 0) {
             mSensorCadenceRpm = info.cadence as Number;
+            mLastSensorCadAtMs = nowMs;
         }
-    }
-
-    private function disableCyclingSensors() as Void {
-        try {
-            Sensor.enableSensorEvents(null);
-        } catch (eEv) {
-        }
-        if ((Sensor has :enableSensorType) && (Sensor has :SENSOR_ONBOARD_HEARTRATE)) {
-            try {
-                Sensor.enableSensorType(Sensor.SENSOR_ONBOARD_HEARTRATE);
-            } catch (eOhr) {
-            }
-        }
-        if (Sensor has :disableSensorType) {
-            try { Sensor.disableSensorType(Sensor.SENSOR_HEARTRATE); } catch (eD1) {}
-            try { Sensor.disableSensorType(Sensor.SENSOR_BIKECADENCE); } catch (eD2) {}
-            try { Sensor.disableSensorType(Sensor.SENSOR_BIKEPOWER); } catch (eD3) {}
-            try { Sensor.disableSensorType(Sensor.SENSOR_BIKESPEED); } catch (eD4) {}
-        }
-        try {
-            Sensor.setEnabledSensors([] as Array<Sensor.SensorType>);
-        } catch (e2) {
-        }
-        mSensorsEnabled = false;
-        mOnboardHrSuppressed = false;
-        mOnboardSuppressedAtMs = null;
-        mSysHrUpRejectCount = 0;
-        mSysHrDownRejectCount = 0;
-        mPendingDownHr = null;
     }
 
     public function syncOnboardOpticalHrState(nowMs as Number) as Void {
-        if (!mServicesRunning || !mSensorsEnabled) {
-            mOnboardHrSuppressed = false;
-            mOnboardSuppressedAtMs = null;
+        if (!mAppActive) {
             return;
         }
-        if (!(Sensor has :disableSensorType) || !(Sensor has :enableSensorType) || !(Sensor has :SENSOR_ONBOARD_HEARTRATE)) {
-            return;
-        }
-
-        var strapConnected = hrm.isConnected();
-        var reconnecting = (hrm.state() == HrmManager.STATE_RECONNECTING);
-
-        if (mOnboardHrSuppressed && strapConnected && mOnboardSuppressedAtMs != null) {
-            var sinceSuppressMs = Fmt.elapsedMs(nowMs, mOnboardSuppressedAtMs);
-            var hrStale = (mLastSystemHrMs == null)
-                || (Fmt.elapsedMs(nowMs, mLastSystemHrMs) >= ONBOARD_SUPPRESS_WATCHDOG_MS);
-            if (sinceSuppressMs >= ONBOARD_SUPPRESS_WATCHDOG_MS
-                && sinceSuppressMs <= ONBOARD_SUPPRESS_PROVE_WINDOW_MS
-                && hrStale) {
-                mOnboardSuppressionBlocked = true;
-                restoreOnboardOpticalHr();
-                return;
-            }
-        }
-
-        if (strapConnected) {
-            if (!mOnboardHrSuppressed && !mOnboardSuppressionBlocked) {
-                try {
-                    Sensor.enableSensorType(Sensor.SENSOR_HEARTRATE);
-                    var disabled = Sensor.disableSensorType(Sensor.SENSOR_ONBOARD_HEARTRATE);
-                    if (disabled == true) {
-                        mOnboardHrSuppressed = true;
-                        mOnboardSuppressedAtMs = nowMs;
-                    }
-                } catch (e) {
-                }
-            }
-        } else if (!reconnecting && mOnboardHrSuppressed) {
-            restoreOnboardOpticalHr();
-        }
-    }
-
-    private function restoreOnboardOpticalHr() as Void {
-        try {
-            Sensor.enableSensorType(Sensor.SENSOR_HEARTRATE);
-            Sensor.enableSensorType(Sensor.SENSOR_ONBOARD_HEARTRATE);
-        } catch (e) {
-        }
-        mOnboardHrSuppressed = false;
-        mOnboardSuppressedAtMs = null;
-    }
-
-    private function enableSatIqGps() as Void {
-        if (mGpsEnabled) {
-            return;
-        }
-        try {
-            if (Position has :CONFIGURATION_SAT_IQ) {
-                Position.enableLocationEvents(
-                    {
-                        :acquisitionType => Position.LOCATION_CONTINUOUS,
-                        :configuration => Position.CONFIGURATION_SAT_IQ
-                    },
-                    method(:onPositionEvent)
-                );
-            } else {
-                Position.enableLocationEvents(Position.LOCATION_CONTINUOUS, method(:onPositionEvent));
-            }
-            mGpsEnabled = true;
-        } catch (e) {
-            try {
-                Position.enableLocationEvents(Position.LOCATION_CONTINUOUS, method(:onPositionEvent));
-                mGpsEnabled = true;
-            } catch (e2) {
-                mGpsEnabled = false;
-            }
-        }
-    }
-
-    private function disableGps() as Void {
-        try {
-            Position.enableLocationEvents(Position.LOCATION_DISABLE, null);
-        } catch (e) {
-        }
-        mGpsEnabled = false;
-        mGpsQuality = Position.QUALITY_NOT_AVAILABLE;
+        mSensorCtrl.syncOnboardOpticalHr(
+            nowMs,
+            mServicesRunning,
+            hrm.isConnected(),
+            hrm.state() == HrmManager.STATE_RECONNECTING,
+            false,
+            mHrSanitizer.lastAcceptedMs()
+        );
     }
 
     public function onPositionEvent(info as Position.Info) as Void {
-        mGpsQuality = info.accuracy;
-        if (info.speed != null && (info.speed as Float) >= 0.0f) {
-            mPosSpeedMps = info.speed as Float;
-        }
-        if (info.heading != null) {
-            mPosHeadingRad = info.heading as Float;
-        }
-        if (info.altitude != null) {
-            mPosAltM = info.altitude as Float;
-        }
+        mGps.onPositionEvent(info);
     }
 
     private function syncBeatIntervalListener() as Void {
@@ -625,80 +539,30 @@ class CyclingSession {
         }
     }
 
-    // --- HR Sanitizer (ENG-008) ---
+    // --- HR Sanitizer (ENG-008 via shared HrSanitizer) ---
 
     public function setSystemHrSampleForTest(hr as Number?, sampleAtMs as Number?) as Void {
-        mSystemHr = hr;
-        mLastSystemHrMs = sampleAtMs;
-        mLastSanitizeAttemptMs = sampleAtMs;
-        mSysHrUpRejectCount = 0;
-        mSysHrDownRejectCount = 0;
-        mPendingDownHr = null;
+        mHrSanitizer.seedForTest(hr, sampleAtMs);
     }
 
     public function acceptSanitizedSystemHr(rawHr as Number, nowMs as Number) as Boolean {
-        if (rawHr < 28 || rawHr > 230) {
-            return false;
-        }
-        var inGrace = (mHrJumpGraceUntilMs != null)
-            && (Fmt.elapsedMs(mHrJumpGraceUntilMs as Number, nowMs) > 0)
-            && (Fmt.elapsedMs(mHrJumpGraceUntilMs as Number, nowMs) <= 6000);
-        var freshPrev = (mSystemHr != null && mLastSystemHrMs != null && Fmt.elapsedMs(nowMs, mLastSystemHrMs) <= 4000);
-        var isNewTick = (mLastSanitizeAttemptMs == null || Fmt.elapsedMs(nowMs, mLastSanitizeAttemptMs) >= 700);
-
-        if (!inGrace && freshPrev) {
-            var prev = mSystemHr as Number;
-            if (rawHr > prev + 22 && (rawHr.toFloat() > prev.toFloat() * 1.32f)) {
-                if (isNewTick) {
-                    mSysHrUpRejectCount += 1;
-                    mLastSanitizeAttemptMs = nowMs;
-                }
-                if (mSysHrUpRejectCount < 4) {
-                    return false;
-                }
-            } else if (rawHr < prev - 25 && (rawHr.toFloat() < prev.toFloat() * 0.72f)) {
-                if (isNewTick) {
-                    if (mPendingDownHr != null && (rawHr - (mPendingDownHr as Number)).abs() <= 12) {
-                        mSysHrDownRejectCount += 1;
-                    } else {
-                        mSysHrDownRejectCount = 1;
-                    }
-                    mPendingDownHr = rawHr;
-                    mLastSanitizeAttemptMs = nowMs;
-                }
-                if (mSysHrDownRejectCount < 2) {
-                    return false;
-                }
-            }
-        }
-
-        mSysHrUpRejectCount = 0;
-        mSysHrDownRejectCount = 0;
-        mPendingDownHr = null;
-        mLastSanitizeAttemptMs = nowMs;
-        mSystemHr = rawHr;
-        mLastSystemHrMs = nowMs;
-        return true;
+        return mHrSanitizer.accept(rawHr, nowMs);
     }
 
     private function sampleFreshSystemHeartRate(nowMs as Number) as Number? {
         var ai = Activity.getActivityInfo();
         if (ai != null && ai.currentHeartRate != null && (ai.currentHeartRate as Number) > 0) {
-            acceptSanitizedSystemHr(ai.currentHeartRate as Number, nowMs);
+            mHrSanitizer.accept(ai.currentHeartRate as Number, nowMs);
         } else {
             try {
                 var si = Sensor.getInfo();
                 if (si != null && si.heartRate != null && (si.heartRate as Number) > 0) {
-                    acceptSanitizedSystemHr(si.heartRate as Number, nowMs);
+                    mHrSanitizer.accept(si.heartRate as Number, nowMs);
                 }
             } catch (e) {
             }
         }
-
-        if (mSystemHr != null && mLastSystemHrMs != null && Fmt.elapsedMs(nowMs, mLastSystemHrMs) <= 2200) {
-            return mSystemHr;
-        }
-        return null;
+        return mHrSanitizer.freshHr(nowMs, 2200);
     }
 
     private function readNativeRespirationBrpm() as Number? {
@@ -748,37 +612,6 @@ class CyclingSession {
         }
     }
 
-    // Safe backlight hold (ENG-022): extends raised-wrist / handlebar viewing up to 48s without
-    // EVER triggering BacklightOnTooLongException (>= 60s) or waking an arm-down DISPLAY_OFF watch!
-    private function pulseBacklightSafe(nowMs as Number, dispMode as Number) as Void {
-        if (!mMaxAwakeEnabled || !mAppActive || mPhase != PHASE_ACTIVE) {
-            return;
-        }
-        if (dispMode != DISPLAY_HIGH_POWER) {
-            // Reset cooldown once the display naturally enters LOW_POWER or OFF
-            mBacklightCooldownBlocked = false;
-            return;
-        }
-        if (mBacklightCooldownBlocked || mLastUserInteractAtMs == null) {
-            return;
-        }
-        if (Fmt.elapsedMs(nowMs, mLastUserInteractAtMs) >= KEEP_AWAKE_MAX_WINDOW_MS) {
-            mBacklightCooldownBlocked = true;
-            return;
-        }
-        if (mLastBacklightPulseAtMs != null && Fmt.elapsedMs(nowMs, mLastBacklightPulseAtMs) < KEEP_AWAKE_PULSE_MS) {
-            return;
-        }
-        try {
-            if (Toybox has :Attention && (Attention has :backlight)) {
-                Attention.backlight(true);
-                mLastBacklightPulseAtMs = nowMs;
-            }
-        } catch (e) {
-            mBacklightCooldownBlocked = true;
-        }
-    }
-
     // --- 1-Hz Core Loop ---
 
     public function onSecondTimer() as Void {
@@ -787,34 +620,21 @@ class CyclingSession {
         }
         var nowMs = System.getTimer();
 
-        // Poll fresh GPS accuracy so tunnel/canopy drops appear honestly
-        try {
-            var pi = Position.getInfo();
-            if (pi != null) {
-                mGpsQuality = pi.accuracy;
-                if (pi.speed != null && (pi.speed as Float) >= 0.0f) {
-                    mPosSpeedMps = pi.speed as Float;
-                }
-                if (pi.heading != null) {
-                    mPosHeadingRad = pi.heading as Float;
-                }
-                if (pi.altitude != null) {
-                    mPosAltM = pi.altitude as Float;
-                }
-            }
-        } catch (e) {
-        }
+        // Poll fresh SatIQ GPS accuracy while enabled so tunnel/canopy drops appear honestly
+        mGps.pollInfo();
 
         var freshSysHr = sampleFreshSystemHeartRate(nowMs);
-        hrm.onSecondTickWithHr(nowMs, mPhase == PHASE_ACTIVE, freshSysHr);
-        if (hrm.consumeBeatListenerRefreshNeeded()) {
-            mHrJumpGraceUntilMs = nowMs + 5000;
-            unregisterBeatIntervalListener();
-            mOnboardHrSuppressed = false;
-            mOnboardSuppressedAtMs = null;
+        hrm.setExternalProofAlive(mSensorCtrl.isOnboardHrSuppressed() || (mHighRateListenerActive && cardio.dfaWindowBeats() > 0));
+        if (mAppActive) {
+            hrm.onSecondTickWithHr(nowMs, mPhase == PHASE_ACTIVE, freshSysHr);
+            if (hrm.consumeBeatListenerRefreshNeeded()) {
+                mHrSanitizer.armGrace(nowMs, HrSanitizer.DEFAULT_GRACE_MS);
+                unregisterBeatIntervalListener();
+                mSensorCtrl.onReconnectRefresh(method(:onSensorEvent));
+            }
+            syncOnboardOpticalHrState(nowMs);
+            syncBeatIntervalListener();
         }
-        syncOnboardOpticalHrState(nowMs);
-        syncBeatIntervalListener();
         refreshWeatherIfNeeded(false);
 
         var ai = Activity.getActivityInfo();
@@ -830,15 +650,15 @@ class CyclingSession {
         }
         var altM = (mBaroAltM != null && mLastBaroAltAtMs != null && Fmt.elapsedMs(nowMs, mLastBaroAltAtMs) <= 5000)
             ? mBaroAltM
-            : mPosAltM;
+            : mGps.altM();
 
         var curSpdMps = (ai != null && ai.currentSpeed != null && (ai.currentSpeed as Float) >= 0.0f)
             ? (ai.currentSpeed as Float)
-            : mPosSpeedMps;
+            : mGps.speedMps();
         var curDistM = (ai != null && ai.elapsedDistance != null) ? (ai.elapsedDistance as Float) : null;
         var trackRad = (ai != null && (ai has :track) && ai.track != null)
             ? (ai.track as Float)
-            : mPosHeadingRad;
+            : mGps.headingRad();
 
         var hwPowerW = (ai != null && ai.currentPower != null && (ai.currentPower as Number) >= 0)
             ? (ai.currentPower as Number)
@@ -847,7 +667,9 @@ class CyclingSession {
                 : null);
         var hwCadenceRpm = (ai != null && ai.currentCadence != null && (ai.currentCadence as Number) >= 0)
             ? (ai.currentCadence as Number)
-            : mSensorCadenceRpm;
+            : ((mSensorCadenceRpm != null && mLastSensorCadAtMs != null && Fmt.elapsedMs(nowMs, mLastSensorCadAtMs) <= 3000)
+                ? mSensorCadenceRpm
+                : null);
 
         var strapOk = hrm.isConnected();
         var sysBr = strapOk ? readNativeRespirationBrpm() : null;
@@ -873,10 +695,7 @@ class CyclingSession {
                 true,
                 strapOk,
                 effHr,
-                sysBr,
-                hwCadenceRpm,
-                power.gradePct(),
-                curSpdMps
+                sysBr
             );
             var stPct = cardio.strainPct();
             strainSeries.pushSecond(stPct);
@@ -911,15 +730,15 @@ class CyclingSession {
 
             writeRecordFitFields(stPct);
         } else {
+            if (mPhase == PHASE_PAUSED && mPowerGuard.checkPausedTimeout(nowMs)) {
+                onPausedInactivityTimeout();
+            }
             cardio.onSecondTick(
                 nowMs,
                 false,
                 strapOk,
                 effHr,
-                null,
-                hwCadenceRpm,
-                null,
-                curSpdMps
+                null
             );
             power.onSecondTick(
                 nowMs,
@@ -943,21 +762,22 @@ class CyclingSession {
         }
 
         mDisplayTickCount += 1;
-        var dispMode = currentSystemDisplayMode();
+        var dispMode = DisplayPowerGuard.currentSystemDisplayMode();
+        var prevDispMode = mPowerGuard.lastDisplayMode();
         if (mPhase == PHASE_LOBBY) {
-            if (mLastDisplayMode != DISPLAY_HIGH_POWER && dispMode == DISPLAY_HIGH_POWER) {
-                mLastUserInteractAtMs = nowMs;
+            if (prevDispMode != DISPLAY_HIGH_POWER && dispMode == DISPLAY_HIGH_POWER) {
+                mPowerGuard.noteRealUserInteraction(nowMs, false);
             }
             if (checkLobbyIdleSleep(nowMs, dispMode)) {
-                mLastDisplayMode = dispMode;
+                mPowerGuard.setLastDisplayMode(dispMode);
                 return;
             }
         }
-        pulseBacklightSafe(nowMs, dispMode);
+        manageScreenKeepAwake(nowMs, dispMode, prevDispMode);
         var curHrmState = hrm.state();
         var hrmChanged = (curHrmState != mLastHrmState);
-        var shouldDraw = mAppActive && shouldRequestDisplayUpdate(dispMode, mDisplayTickCount, mLastDisplayMode, hrmChanged);
-        mLastDisplayMode = dispMode;
+        var shouldDraw = mAppActive && shouldRequestDisplayUpdate(dispMode, mDisplayTickCount, prevDispMode, hrmChanged);
+        mPowerGuard.setLastDisplayMode(dispMode);
         mLastHrmState = curHrmState;
 
         if (shouldDraw) {
@@ -966,46 +786,25 @@ class CyclingSession {
     }
 
     private function writeRecordFitFields(strainPct as Number?) as Void {
-        if (mFitPowerField != null) {
-            try {
-                // Only write authoritative climb-locked or hardware power; 0 otherwise (zero wind noise in .FIT)
-                var cw = power.climbLockedWatts();
-                mFitPowerField.setData((cw != null && (cw as Number) > 0) ? (cw as Number) : 0);
-            } catch (e) {
-            }
-        }
-        if (mFitStrainField != null && strainPct != null) {
-            try {
-                mFitStrainField.setData(strainPct as Number);
-            } catch (e) {
-            }
-        }
-        if (mFitHrvField != null) {
-            var liveHrv = cardio.hrvRmssd();
-            if (liveHrv != null) {
-                try {
-                    mFitHrvField.setData(liveHrv as Number);
-                } catch (e) {
-                }
-            }
-        }
-        var dur = power.durabilityCeilingPct();
-        if (mFitDurabilityField != null && dur != mLastDurabilityWritten) {
-            try {
-                mFitDurabilityField.setData(dur);
-                mLastDurabilityWritten = dur;
-            } catch (e) {
-            }
-        }
+        // Only write authoritative climb-locked or hardware power; 0 otherwise (Smart-Recording deduped)
+        var cw = power.climbLockedWatts();
+        var pw = (cw != null && (cw as Number) > 0) ? (cw as Number) : 0;
+        mLastPowerWritten = FitFieldWriter.writeIntIfChanged(mFitPowerField, pw, mLastPowerWritten);
+        mLastStrainWritten = FitFieldWriter.writeIntIfChanged(mFitStrainField, strainPct, mLastStrainWritten);
+        mLastHrvWritten = FitFieldWriter.writeIntIfChanged(mFitHrvField, cardio.hrvRmssd(), mLastHrvWritten);
+        mLastDurabilityWritten = FitFieldWriter.writeIntIfChanged(
+            mFitDurabilityField,
+            power.durabilityCeilingPct(),
+            mLastDurabilityWritten
+        );
     }
 
     private function writeSessionFitSummaries() as Void {
-        if (mFitDurabilityField != null) {
-            try {
-                mFitDurabilityField.setData(power.durabilityCeilingPct());
-            } catch (e) {
-            }
-        }
+        mLastDurabilityWritten = FitFieldWriter.writeIntIfChanged(
+            mFitDurabilityField,
+            power.durabilityCeilingPct(),
+            mLastDurabilityWritten
+        );
     }
 
     // --- Modes, Options & Navigation ---
@@ -1099,7 +898,7 @@ class CyclingSession {
 
     public function toggleMaxAwake() as Void {
         mMaxAwakeEnabled = !mMaxAwakeEnabled;
-        mBacklightCooldownBlocked = false;
+        mPowerGuard.resetKeepAwake();
         try {
             Application.Storage.setValue("cycMaxAwake", mMaxAwakeEnabled);
         } catch (e) {
@@ -1139,11 +938,13 @@ class CyclingSession {
 
     public function nextSummaryPage() as Void {
         mSummaryPage = (mSummaryPage + 1) % SUMMARY_PAGE_COUNT;
+        mPowerGuard.bumpSavedAutoExit(method(:onSavedAutoExit));
         WatchUi.requestUpdate();
     }
 
     public function prevSummaryPage() as Void {
         mSummaryPage = (mSummaryPage + SUMMARY_PAGE_COUNT - 1) % SUMMARY_PAGE_COUNT;
+        mPowerGuard.bumpSavedAutoExit(method(:onSavedAutoExit));
         WatchUi.requestUpdate();
     }
 
@@ -1189,6 +990,7 @@ class CyclingSession {
     private function beginRecordingSession() as Void {
         zones.loadFromProfile();
         zones.reset();
+        cardio.setEasyHrFloorBpm(zones.zone1CeilingBpm());
         loadProfileWeight();
         syncPowerConfig();
         hrSeries.reset();
@@ -1201,29 +1003,49 @@ class CyclingSession {
         mAvgHrSum = 0;
         mAvgHrCount = 0;
         mMaxHr = 0;
+        mLastPowerWritten = -1;
+        mLastStrainWritten = -1;
+        mLastHrvWritten = -1;
         mLastDurabilityWritten = -1;
         mPage = PAGE_HR_TREND;
+        mPowerGuard.onLeavePaused();
+        mPowerGuard.resetKeepAwake();
 
         if (!hrm.isConnected()) {
             hrm.markStartedWithoutStrap();
         }
 
         if (Toybox has :ActivityRecording) {
-            mSession = ActivityRecording.createSession({
-                :name => fitSessionName(),
-                :sport => Activity.SPORT_CYCLING,
-                :subSport => fitSubSport()
-            });
-            if (mSession != null) {
-                setupFitFields(mSession);
-                mSession.start();
+            try {
+                mSession = ActivityRecording.createSession({
+                    :name => fitSessionName(),
+                    :sport => Activity.SPORT_CYCLING,
+                    :subSport => fitSubSport()
+                });
+                if (mSession != null) {
+                    setupFitFields(mSession);
+                    mSession.start();
+                }
+            } catch (eRec) {
+                mSession = null;
+                clearFitFieldHandles();
             }
         }
 
         mPhase = PHASE_ACTIVE;
-        hrm.setWorkoutPaused(false);
         var nowMs = System.getTimer();
-        mHrJumpGraceUntilMs = nowMs + 5000;
+        mPowerGuard.onLeavePaused();
+        mPowerGuard.resetKeepAwake();
+        if (mAppActive && mServicesRunning) {
+            if (!mGps.isEnabled()) {
+                mGps.enable(method(:onPositionEvent));
+            }
+            if (!hrm.isRadioActive()) {
+                hrm.startListening();
+            }
+        }
+        hrm.setWorkoutPaused(false);
+        mHrSanitizer.armGrace(nowMs, HrSanitizer.DEFAULT_GRACE_MS);
         syncOnboardOpticalHrState(nowMs);
         syncBeatIntervalListener();
 
@@ -1311,6 +1133,7 @@ class CyclingSession {
         cardio.onPause();
         power.onPause();
         mPhase = PHASE_PAUSED;
+        mPowerGuard.onEnterPaused(System.getTimer());
         hrm.setWorkoutPaused(true);
         syncBeatIntervalListener();
         try {
@@ -1336,9 +1159,19 @@ class CyclingSession {
             mSession.start();
         }
         mPhase = PHASE_ACTIVE;
-        hrm.setWorkoutPaused(false);
         var nowMs = System.getTimer();
-        mHrJumpGraceUntilMs = nowMs + 5000;
+        mPowerGuard.onLeavePaused();
+        mPowerGuard.resetKeepAwake();
+        if (mAppActive && mServicesRunning) {
+            if (!mGps.isEnabled()) {
+                mGps.enable(method(:onPositionEvent));
+            }
+            if (!hrm.isRadioActive()) {
+                hrm.startListening();
+            }
+        }
+        hrm.setWorkoutPaused(false);
+        mHrSanitizer.armGrace(nowMs, HrSanitizer.DEFAULT_GRACE_MS);
         syncOnboardOpticalHrState(nowMs);
         syncBeatIntervalListener();
         try {
@@ -1451,17 +1284,8 @@ class CyclingSession {
         mSavedDurabilityPct = power.durabilityCeilingPct();
         mSavedHasDurability = power.hasDurabilityBaseline();
 
-        if (mSession != null) {
-            try {
-                var ok = mSession.save();
-                if (ok == false) {
-                    mSession.discard();
-                }
-            } catch (e) {
-                try { mSession.discard(); } catch (e2) {}
-            }
-            mSession = null;
-        }
+        FitFieldWriter.safeSaveOrDiscard(mSession);
+        mSession = null;
         clearFitFieldHandles();
 
         // Immediate post-save read of Firstbeat Training Effect & Recovery Time
@@ -1469,11 +1293,13 @@ class CyclingSession {
 
         mPhase = PHASE_SAVED;
         mSummaryPage = SUMMARY_TOTALS;
+        mPowerGuard.onLeavePaused();
         shutdownRuntimeHardware();
 
-        // Multi-step 2.5s / 5.0s / 8.0s settle poll (radios stay 100% OFF!)
+        // Multi-step 2.5s / 5.0s / 8.0s settle poll (radios stay 100% OFF!) + 5-min Saved Auto-Exit
         mPostSaveStep = 0;
         scheduleNextPostSaveSettle();
+        mPowerGuard.armSavedAutoExit(method(:onSavedAutoExit));
 
         try {
             var ds = System.getDeviceSettings();
@@ -1538,16 +1364,8 @@ class CyclingSession {
     }
 
     public function discardSession() as Void {
-        if (mSession != null) {
-            try {
-                if (mSession.isRecording()) {
-                    mSession.stop();
-                }
-                mSession.discard();
-            } catch (e) {
-            }
-            mSession = null;
-        }
+        FitFieldWriter.safeDiscard(mSession);
+        mSession = null;
         clearFitFieldHandles();
         returnToLobby();
     }
@@ -1558,11 +1376,23 @@ class CyclingSession {
     }
 
     public function returnToLobby() as Void {
+        mPowerGuard.cancelSavedAutoExit();
+        mPowerGuard.onLeavePaused();
+        mPowerGuard.resetKeepAwake();
+        mSensorCtrl.resetSuppressionBlock();
         stopPostSaveTimer();
         mPhase = PHASE_LOBBY;
         mPage = PAGE_HR_TREND;
         mSummaryPage = SUMMARY_TOTALS;
         mArmWristStartAtMs = null;
+        mActiveSeconds = 0;
+        mPrevElapsedDistM = 0.0f;
+        mAvgHrSum = 0;
+        mAvgHrCount = 0;
+        mMaxHr = 0;
+        cardio.reset();
+        power.reset();
+        mHrSanitizer.reset();
         hrm.resetForLobby();
         startAppServices();
         WatchUi.requestUpdate();
@@ -1579,10 +1409,7 @@ class CyclingSession {
         if (strapHr != null && (strapHr as Number) > 0) {
             return strapHr;
         }
-        if (mSystemHr != null && mLastSystemHrMs != null && Fmt.elapsedMs(System.getTimer(), mLastSystemHrMs) <= 6000) {
-            return mSystemHr;
-        }
-        return null;
+        return mHrSanitizer.freshHr(System.getTimer(), 6000);
     }
 
     public function liveAverageHeartRate() as Number? {
@@ -1601,7 +1428,7 @@ class CyclingSession {
         if (ai != null && ai.currentSpeed != null && (ai.currentSpeed as Float) >= 0.0f) {
             return ai.currentSpeed as Float;
         }
-        return mPosSpeedMps;
+        return mGps.speedMps();
     }
 
     public function liveDistanceMeters() as Float? {
@@ -1631,13 +1458,13 @@ class CyclingSession {
         return (sv < cap) ? sv : cap;
     }
 
-    public function gpsQuality() as Position.Quality { return mGpsQuality; }
-    public function isGpsLocked() as Boolean { return mGpsQuality >= Position.QUALITY_USABLE; }
+    public function gpsQuality() as Position.Quality { return mGps.quality(); }
+    public function isGpsLocked() as Boolean { return mGps.isLocked(); }
     public function activeSeconds() as Number { return mActiveSeconds; }
     public function areRuntimeServicesActive() as Boolean { return mServicesRunning; }
-    public function isGpsHardwareEnabled() as Boolean { return mGpsEnabled; }
+    public function isGpsHardwareEnabled() as Boolean { return mGps.isEnabled(); }
     public function isBeatIntervalListenerActive() as Boolean { return mHighRateListenerActive; }
-    public function isOnboardOpticalHrSuppressed() as Boolean { return mOnboardHrSuppressed; }
+    public function isOnboardOpticalHrSuppressed() as Boolean { return mSensorCtrl.isOnboardHrSuppressed(); }
     public function isPostSaveSettlePending() as Boolean { return mPostSaveTimerRunning; }
     public function weatherWindMps() as Float? { return mWxWindSpeedMps; }
     public function weatherTempC() as Float? { return mWxTempC; }

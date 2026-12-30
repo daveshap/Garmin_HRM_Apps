@@ -77,29 +77,39 @@ module SolarHelper {
         var sunAlt = asind(sind(lat) * sind(sunDec) + cosd(lat) * cosd(sunDec) * cosd(sunH));
 
         var hRise = hourAngle(-0.833d, lat, sunDec);
+        var polarState = 0; // 0 = normal day/night cycle, 1 = Polar Day (24h sun), -1 = Polar Night
+        if (hRise >= 180.0d) {
+            polarState = 1;
+        } else if (hRise <= 0.0d) {
+            polarState = -1;
+        }
+
         var noonLocalMin = (12.0d - lon / 15.0d - eqtMin / 60.0d) * 60.0d + tzSec.toDouble() / 60.0d;
         var riseSpanMin = hRise * 4.0d;
         var riseMin = -1;
         var setMin = -1;
-        if (hRise > 0.0d && hRise < 180.0d) {
+        if (polarState == 0) {
             var rm = Fmt.round(noonLocalMin - riseSpanMin);
             var sm = Fmt.round(noonLocalMin + riseSpanMin);
             riseMin = ((rm % 1440) + 1440) % 1440;
             setMin = ((sm % 1440) + 1440) % 1440;
         }
 
-        var up = (sunH > -hRise) && (sunH < hRise);
-        var toNext;
-        if (up) {
-            toNext = hRise - sunH;
-        } else if (sunH >= hRise) {
-            toNext = 360.0d - sunH - hRise;
-        } else {
-            toNext = -hRise - sunH;
-        }
-        var nextMin = (toNext * 4.0d + 0.5d).toNumber();
-        if (nextMin < 1 && toNext > 0.0d) {
-            nextMin = 1;
+        var up = (polarState == 1) || ((polarState == 0) && (sunH > -hRise) && (sunH < hRise));
+        var nextMin = 0;
+        if (polarState == 0) {
+            var toNext;
+            if (up) {
+                toNext = hRise - sunH;
+            } else if (sunH >= hRise) {
+                toNext = 360.0d - sunH - hRise;
+            } else {
+                toNext = -hRise - sunH;
+            }
+            nextMin = (toNext * 4.0d + 0.5d).toNumber();
+            if (nextMin < 1 && toNext > 0.0d) {
+                nextMin = 1;
+            }
         }
 
         return {
@@ -107,7 +117,8 @@ module SolarHelper {
             :riseMin => riseMin,
             :setMin => setMin,
             :sunUp => up,
-            :nextMin => nextMin
+            :nextMin => nextMin,
+            :polarState => polarState
         };
     }
 }

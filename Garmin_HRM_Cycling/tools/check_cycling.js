@@ -24,12 +24,21 @@ const assert = require("assert");
 
 const ROOT = path.resolve(__dirname, "..");
 const SRC_DIR = path.join(ROOT, "source");
+const SHARED_CORE = path.resolve(ROOT, "..", "shared", "core");
+const SHARED_OUTDOOR = path.resolve(ROOT, "..", "shared", "outdoor");
 
-const mcFiles = fs.readdirSync(SRC_DIR).filter((f) => f.endsWith(".mc"));
-assert(mcFiles.length >= 9, `Expected at least 9 Monkey C source modules, found ${mcFiles.length}`);
+const mcEntries = [];
+for (const dir of [SRC_DIR, SHARED_CORE, SHARED_OUTDOOR]) {
+    if (fs.existsSync(dir)) {
+        for (const f of fs.readdirSync(dir).filter((name) => name.endsWith(".mc"))) {
+            mcEntries.push({ file: f, fullPath: path.join(dir, f) });
+        }
+    }
+}
+assert(mcEntries.length >= 12, `Expected at least 12 Monkey C source modules (app + shared), found ${mcEntries.length}`);
 
-for (const file of mcFiles) {
-    const text = fs.readFileSync(path.join(SRC_DIR, file), "utf8");
+for (const { file, fullPath } of mcEntries) {
+    const text = fs.readFileSync(fullPath, "utf8");
     const lines = text.split(/\r?\n/);
     lines.forEach((line, idx) => {
         const stripped = line.replace(/\/\/.*$/, "");
@@ -58,33 +67,42 @@ for (const file of mcFiles) {
 }
 
 const sessionText = fs.readFileSync(path.join(SRC_DIR, "CyclingSession.mc"), "utf8");
-assert(sessionText.includes("System.getDisplayMode()"), "CyclingSession.mc must inspect System.getDisplayMode()");
+const powerGuardText = fs.readFileSync(path.join(SHARED_CORE, "DisplayPowerGuard.mc"), "utf8");
+const sensorCtrlText = fs.readFileSync(path.join(SHARED_CORE, "SensorPowerController.mc"), "utf8");
+const gpsText = fs.readFileSync(path.join(SHARED_OUTDOOR, "SatIqGpsAdapter.mc"), "utf8");
+
+assert(sessionText.includes("DisplayPowerGuard") && powerGuardText.includes("System.getDisplayMode()"), "CyclingSession.mc + DisplayPowerGuard must inspect System.getDisplayMode()");
 assert(
-    /Sensor\.enableSensorEvents\s*\(\s*method\s*\(\s*:onSensorEvent\s*\)\s*\)/.test(sessionText) &&
-        /Sensor\.enableSensorEvents\s*\(\s*null\s*\)/.test(sessionText),
-    "CyclingSession.mc must enable Sensor.enableSensorEvents and pass null on teardown"
+    sessionText.includes("SensorPowerController") &&
+        /Sensor\.enableSensorEvents\s*\(\s*callback\s*\)/.test(sensorCtrlText) &&
+        /Sensor\.enableSensorEvents\s*\(\s*null\s*\)/.test(sensorCtrlText),
+    "CyclingSession.mc + SensorPowerController must enable Sensor.enableSensorEvents and pass null on teardown"
 );
 assert(
-    /Sensor\.disableSensorType\s*\(\s*Sensor\.SENSOR_ONBOARD_HEARTRATE\s*\)/.test(sessionText),
-    "CyclingSession.mc must suppress SENSOR_ONBOARD_HEARTRATE while external HRM is locked"
+    /Sensor\.disableSensorType\s*\(\s*Sensor\.SENSOR_ONBOARD_HEARTRATE\s*\)/.test(sensorCtrlText),
+    "SensorPowerController must suppress SENSOR_ONBOARD_HEARTRATE while external HRM is locked"
 );
 assert(
-    /Position\.enableLocationEvents\s*\(\s*Position\.LOCATION_DISABLE\s*,\s*null\s*\)/.test(sessionText),
-    "CyclingSession.mc must disable GPS cleanly with LOCATION_DISABLE, null"
+    sessionText.includes("SatIqGpsAdapter") &&
+        /Position\.enableLocationEvents\s*\(\s*Position\.LOCATION_DISABLE\s*,\s*null\s*\)/.test(gpsText),
+    "CyclingSession.mc + SatIqGpsAdapter must disable GPS cleanly with LOCATION_DISABLE, null"
 );
 for (const name of ["Road Cycling", "Gravel Ride", "Mountain Bike"]) {
     assert(sessionText.includes(`"${name}"`), `Missing .FIT session name ${name}`);
     assert(name.length <= 15, `.FIT session name exceeds 15 chars: ${name}`);
 }
 
-const zoneText = fs.readFileSync(path.join(SRC_DIR, "ZoneTracker.mc"), "utf8");
-assert(zoneText.includes("HR_ZONE_SPORT_BIKING"), "ZoneTracker.mc must load HR_ZONE_SPORT_BIKING first");
+assert(sessionText.includes("HR_ZONE_SPORT_BIKING"), "CyclingSession.mc must set preferred sport HR_ZONE_SPORT_BIKING on shared ZoneTracker");
 
 const delText = fs.readFileSync(path.join(SRC_DIR, "CyclingDelegate.mc"), "utf8");
-assert(delText.includes("WatchUi.switchToView"), "CyclingDelegate.mc must use WatchUi.switchToView for Discard Confirmation");
+const routerText = fs.readFileSync(path.join(SHARED_CORE, "TouchSwipeRouter.mc"), "utf8");
+assert(
+    delText.includes("TouchSwipeRouter.switchToDiscardConfirmation") && routerText.includes("WatchUi.switchToView"),
+    "CyclingDelegate.mc + TouchSwipeRouter must use WatchUi.switchToView for Discard Confirmation"
+);
 assert(delText.includes("onKeyPressed"), "CyclingDelegate.mc must stamp physical keys in onKeyPressed()");
 
-console.log(`[PASS] String .equals(), 32-bit timer, zero-hijack, zero-addLap, & Bible v1.04 audit across ${mcFiles.length} modules`);
+console.log(`[PASS] String .equals(), 32-bit timer, zero-hijack, zero-addLap, & Bible v1.07 audit across ${mcEntries.length} modules`);
 
 // Verify icons24.fnt grayscale alphaChnl=1 and 4-shade .mbc cache
 const fntText = fs.readFileSync(path.join(ROOT, "resources", "fonts", "icons24.fnt"), "utf8");

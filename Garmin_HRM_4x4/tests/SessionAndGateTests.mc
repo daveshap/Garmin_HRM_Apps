@@ -39,9 +39,10 @@ function testDualGateSaveAndReturnToLobbyReset(logger as Test.Logger) as Boolean
     Test.assert(sess.requestStartFromLobby());
     Test.assertEqual(sess.phase(), FourByFourSession.PHASE_ACTIVE);
 
-    // 5. Save shuts down ALL runtime hardware AND returnToLobby MUST NOT inherit stale GPS/HRM lock!
+    // 5. Save shuts down ALL runtime hardware, arms 5-min auto-exit, AND returnToLobby cancels auto-exit & resets lock!
     sess.saveSession();
     Test.assertEqual(sess.phase(), FourByFourSession.PHASE_SAVED);
+    Test.assert(sess.isSavedAutoExitArmed());
     Test.assert(!sess.areRuntimeServicesActive());
     Test.assert(!sess.isGpsHardwareEnabled());
     Test.assert(!sess.hrm.isRadioActive());
@@ -50,6 +51,7 @@ function testDualGateSaveAndReturnToLobbyReset(logger as Test.Logger) as Boolean
 
     sess.returnToLobby();
     Test.assertEqual(sess.phase(), FourByFourSession.PHASE_LOBBY);
+    Test.assert(!sess.isSavedAutoExitArmed());
     Test.assert(!sess.hrm.isConnected());
     Test.assert(!sess.canStartFromLobby());
 
@@ -266,6 +268,19 @@ function testBinaryMaxHrChoiceSupportsDownwardAndUpwardRecalibration(logger as T
     Test.assert(!sess.isSummaryMaxChoicePending());
     Test.assertEqual(sess.maxHr(), 174);
 
+    // Submaximal-effort guard: an easy 135 BPM jog (< 145 & < 85% of 174) MUST NOT offer downward recalibration!
+    sess.returnToLobby();
+    var t2 = System.getTimer();
+    sess.hrm.onExternalHrPacket(135, "BLE", 0, t2);
+    sess.setGpsQualityForTest(Position.QUALITY_GOOD);
+    Test.assert(sess.requestStartFromLobby());
+    for (var s2 = 0; s2 < 12; s2++) {
+        sess.engine.onActiveSecondTick(135, 135, true, 100.0f + s2.toFloat() * 0.3f, s2.toFloat() * 3.0f, 3.0f, 1 + s2, t2 + s2 * 1000);
+    }
+    sess.saveSession();
+    Test.assert(!sess.isSummaryMaxChoicePending());
+    Test.assertEqual(sess.pendingSummaryMaxHr(), 0);
+
     // Restore original simulator state cleanly
     sess.returnToLobby();
     if (origCal) {
@@ -291,22 +306,22 @@ function testStaminaEngineDfaAlpha1AndFourPageNavigation(logger as Test.Logger) 
     se.reset();
     var nowMs = 15000;
 
-    // 1. Warmup < 60 clean beats -> STAM_SYNCING, dfaAlpha1 == null, staminaPct == null
-    for (var w = 0; w < 25; w++) {
+    // 1. Warmup < DFA_MIN_BEATS (90) beats -> STAM_SYNCING, dfaAlpha1 == null, staminaPct == null
+    for (var w = 0; w < 50; w++) {
         nowMs += 600;
         se.ingestRawRr(600 + ((w % 2 == 0) ? 10 : -10), nowMs);
     }
-    se.onSecondTick(nowMs, true, true, 22);
+    se.onSecondTick(nowMs, true, true, 100, 22);
     Test.assert(se.dfaAlpha1() == null);
     Test.assert(se.staminaPct() == null);
-    Test.assertEqual(se.staminaState(), StaminaEngine.STAM_SYNCING);
+    Test.assertEqual(se.staminaState(), DfaStaminaEngine.STAM_SYNCING);
 
-    // 2. Recovery / Cruise (120 correlated beats + 20 br/min) -> alpha1 >= 0.80, STAM_CRUISE
+    // 2. Recovery / Cruise (130 correlated beats + 20 br/min) -> alpha1 >= 0.80, STAM_CRUISE
     se.reset();
     nowMs = 30000;
     var seed = 24681;
     var ar = 0.0f;
-    for (var i = 0; i < 120; i++) {
+    for (var i = 0; i < 130; i++) {
         seed = ((seed * 1103515245) + 12345) & 0x7FFFFFFF;
         var n = (((seed % 1000).toFloat() / 500.0f) - 1.0f) * 22.0f;
         ar = 0.68f * ar + n;
@@ -316,12 +331,12 @@ function testStaminaEngineDfaAlpha1AndFourPageNavigation(logger as Test.Logger) 
     }
     for (var c = 0; c < 6; c++) {
         nowMs += 1000;
-        se.onSecondTick(nowMs, true, true, 20);
+        se.onSecondTick(nowMs, true, true, 128, 20);
     }
     Test.assert(se.dfaAlpha1() != null);
     Test.assert((se.dfaAlpha1() as Float) >= 0.80f);
     Test.assert((se.staminaPct() as Number) >= 70);
-    Test.assertEqual(se.staminaState(), StaminaEngine.STAM_CRUISE);
+    Test.assertEqual(se.staminaState(), DfaStaminaEngine.STAM_CRUISE);
 
     // 3. Hard 4x4 redline push (anti-correlated R-R + 50 br/min on steep HR ramp) -> alpha1 < 0.50, STAM_WALL
     se.reset();
@@ -337,18 +352,18 @@ function testStaminaEngineDfaAlpha1AndFourPageNavigation(logger as Test.Logger) 
     }
     for (var tw = 0; tw < 8; tw++) {
         nowMs += 1000;
-        se.onSecondTick(nowMs, true, true, 50);
+        se.onSecondTick(nowMs, true, true, 174, 50);
     }
     Test.assert(se.dfaAlpha1() != null);
     Test.assert((se.dfaAlpha1() as Float) < 0.50f);
-    Test.assertEqual(se.staminaState(), StaminaEngine.STAM_WALL);
+    Test.assertEqual(se.staminaState(), DfaStaminaEngine.STAM_WALL);
     Test.assert((se.staminaPct() as Number) <= 22);
 
     // 4. Strap disconnect blanks telemetry immediately
-    se.onSecondTick(nowMs + 1000, true, false, 50);
+    se.onSecondTick(nowMs + 1000, true, false, 172, 50);
     Test.assert(se.dfaAlpha1() == null);
     Test.assert(se.staminaPct() == null);
-    Test.assertEqual(se.staminaState(), StaminaEngine.STAM_NO_STRAP);
+    Test.assertEqual(se.staminaState(), DfaStaminaEngine.STAM_NO_STRAP);
 
     sess.stopAppServices();
     return true;
@@ -387,6 +402,21 @@ function testLobbyBackgroundSuspendIdleSleepAndZeroLobbyBacklight(logger as Test
     Test.assertEqual(sess.isLobbySleeping(), false);
     Test.assertEqual(sess.areRuntimeServicesActive(), true);
 
+    // 15-minute Paused inactivity prompt conserves GPS & sets isPausePromptPending(); acknowledge resets cleanly!
+    sess.hrm.onExternalHrPacket(150, "BLE", 0, t1 + 191000);
+    sess.setGpsQualityForTest(Position.QUALITY_GOOD);
+    Test.assert(sess.requestStartFromLobby());
+    sess.pauseSession();
+    var tPause = System.getTimer();
+    Test.assertEqual(sess.checkPausedInactivityForTest(tPause + 899000), false);
+    Test.assertEqual(sess.checkPausedInactivityForTest(tPause + 901000), true);
+    Test.assert(sess.isPausePromptPending());
+    Test.assert(!sess.isGpsHardwareEnabled());
+    sess.acknowledgeStillExercising();
+    Test.assert(!sess.isPausePromptPending());
+    Test.assert(sess.isGpsHardwareEnabled());
+
+    sess.discardSession();
     sess.stopAppServices();
     return true;
 }

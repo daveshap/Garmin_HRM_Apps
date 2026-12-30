@@ -34,6 +34,9 @@ class WalkHikeMenuDelegate extends WatchUi.Menu2InputDelegate {
         if (id == :resume) {
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             mSession.resumeSession();
+        } else if (id == :keepPaused) {
+            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+            mSession.acknowledgeStillExercising();
         } else if (id == :reconnect) {
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             mSession.hrm.reconnectNow(true);
@@ -44,13 +47,8 @@ class WalkHikeMenuDelegate extends WatchUi.Menu2InputDelegate {
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             mSession.saveSession();
         } else if (id == :discard) {
-            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             var msg = WatchUi.loadResource(Rez.Strings.ConfirmDiscard) as String;
-            WatchUi.pushView(
-                new WatchUi.Confirmation(msg),
-                new DiscardConfirmDelegate(mSession),
-                WatchUi.SLIDE_IMMEDIATE
-            );
+            TouchSwipeRouter.switchToDiscardConfirmation(msg, new DiscardConfirmDelegate(mSession));
         } else if (id == :toggleMode) {
             mSession.toggleMode();
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
@@ -81,18 +79,13 @@ class WalkHikeMenuDelegate extends WatchUi.Menu2InputDelegate {
 //     routes exclusively to `onKey(keyEvent)` while touchscreen taps route exclusively to
 //     coordinate-checked `onTap(clickEvent)`.
 class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
-    private static const DRAG_SWIPE_THRESHOLD_PX = 54;
-
     private var mSession as WorkoutSession;
-    private var mDragStartX as Number = 0;
-    private var mDragStartY as Number = 0;
-    private var mDragStartAtMs as Number? = null;
-    private var mDragConsumed as Boolean = false;
-    private var mLastTouchTurnAtMs as Number? = null;
+    private var mRouter as TouchSwipeRouter;
 
     public function initialize(session as WorkoutSession) {
         BehaviorDelegate.initialize();
         mSession = session;
+        mRouter = new TouchSwipeRouter();
     }
 
     // Always return false so touchscreen taps reach `onTap(clickEvent)` with (x, y) coordinates,
@@ -101,12 +94,11 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
         return false;
     }
 
-    private function isRecentTouchPageTurn(nowMs as Number) as Boolean {
-        if (mLastTouchTurnAtMs == null) {
-            return false;
-        }
-        var dt = Fmt.elapsedMs(nowMs, mLastTouchTurnAtMs);
-        return (dt >= 0 && dt < 280);
+    public function onKeyPressed(keyEvent as WatchUi.KeyEvent) as Boolean {
+        var nowMs = System.getTimer();
+        mSession.notifyUserInteraction(nowMs);
+        mRouter.noteKeyPressed(keyEvent.getKey(), nowMs);
+        return false;
     }
 
     // Advances (+1) or rewinds (-1) the active page carousel across Lobby, Workout, Paused, and Saved AAR.
@@ -136,21 +128,22 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
     }
 
     private function triggerTouchPageTurn(delta as Number, nowMs as Number) as Boolean {
-        if (isRecentTouchPageTurn(nowMs)) {
+        if (!mRouter.tryStartTouchTurn(nowMs)) {
             return true;
         }
         var ok = stepPageByDirection(delta);
-        if (ok) {
-            mLastTouchTurnAtMs = nowMs;
-            if (mSession.phase() != WorkoutSession.PHASE_LOBBY) {
-                mSession.hrm.feedbackTick();
-            }
+        if (ok && mSession.phase() != WorkoutSession.PHASE_LOBBY) {
+            mSession.hrm.feedbackTick();
         }
         return ok;
     }
 
-    // Physical hardware buttons ONLY (never triggered by touchscreen taps/swipes).
+    // Physical hardware buttons ONLY (FR965 SWIPE_RIGHT alias to KEY_ESC is intercepted via TouchSwipeRouter!).
     public function onKey(keyEvent as WatchUi.KeyEvent) as Boolean {
+        var nowMs = System.getTimer();
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
         var key = keyEvent.getKey();
 
         // Top-right physical START/STOP button
@@ -166,8 +159,11 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
             return stepPageByDirection(1);
         }
 
-        // Bottom-right physical BACK/LAP button
+        // Bottom-right physical BACK/LAP button (or OS-aliased touchscreen SWIPE_RIGHT)
         if (key == WatchUi.KEY_ESC || key == WatchUi.KEY_LAP) {
+            if (!mRouter.consumePhysicalBack(nowMs)) {
+                return triggerTouchPageTurn(-1, nowMs);
+            }
             var phase = mSession.phase();
             if (phase == WorkoutSession.PHASE_ACTIVE) {
                 mSession.markLap();
@@ -215,20 +211,26 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
     public function onPreviousPage() as Boolean {
         var nowMs = System.getTimer();
         mSession.notifyUserInteraction(nowMs);
-        if (isRecentTouchPageTurn(nowMs)) {
+        if (mRouter.consumePhysicalNav(nowMs)) {
+            return stepPageByDirection(-1);
+        }
+        if (mRouter.isDragSuppressActive(nowMs)) {
             return true;
         }
-        return stepPageByDirection(-1);
+        return triggerTouchPageTurn(-1, nowMs);
     }
 
     // Bottom-left DOWN button or touch swipe up -> next page
     public function onNextPage() as Boolean {
         var nowMs = System.getTimer();
         mSession.notifyUserInteraction(nowMs);
-        if (isRecentTouchPageTurn(nowMs)) {
+        if (mRouter.consumePhysicalNav(nowMs)) {
+            return stepPageByDirection(1);
+        }
+        if (mRouter.isDragSuppressActive(nowMs)) {
             return true;
         }
-        return stepPageByDirection(1);
+        return triggerTouchPageTurn(1, nowMs);
     }
 
     // Long-press UP (MENU) -> quick action menu (Reconnect HRM, Mark Lap, Mode, Forget Strap)
@@ -242,83 +244,37 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
         return true;
     }
 
-    // Return false outside Lobby so physical BACK/LAP routes exclusively to `onKey(KEY_ESC)`
-    // while touchscreen right-swipes (`SWIPE_RIGHT`) route exclusively to `onSwipe()` page navigation!
+    // Return false so physical BACK/LAP routes to `onKey(KEY_ESC)` (and SWIPE_RIGHT turns pages!).
     public function onBack() as Boolean {
         return false;
     }
 
     // Omnidirectional touchscreen swipe navigation (Vertical UP/DOWN + Horizontal LEFT/RIGHT):
-    //   - Swipe UP or Swipe LEFT   -> Next Page (natural scroll up / advance horizontal page dots)
-    //   - Swipe DOWN or Swipe RIGHT -> Previous Page
     public function onSwipe(swipeEvent as WatchUi.SwipeEvent) as Boolean {
         var nowMs = System.getTimer();
-        var dir = swipeEvent.getDirection();
-        if (dir == WatchUi.SWIPE_UP || dir == WatchUi.SWIPE_LEFT) {
+        mSession.notifyUserInteraction(nowMs);
+        var act = mRouter.processSwipe(swipeEvent, nowMs);
+        if (act == TouchSwipeRouter.TURN_NEXT) {
             return triggerTouchPageTurn(1, nowMs);
         }
-        if (dir == WatchUi.SWIPE_DOWN || dir == WatchUi.SWIPE_RIGHT) {
+        if (act == TouchSwipeRouter.TURN_PREV) {
             return triggerTouchPageTurn(-1, nowMs);
         }
-        return false;
+        return (act == TouchSwipeRouter.TURN_CONSUMED);
     }
 
-    // Handles walking-speed thumb drags (>250ms or 54..89px) that Garmin's strict <250ms SwipeEvent ignores.
+    // Handles walking-speed thumb drags via canonical 68px single-detent TouchSwipeRouter.
     public function onDrag(dragEvent as WatchUi.DragEvent) as Boolean {
-        var coords = dragEvent.getCoordinates();
-        if (coords.size() < 2) {
-            return false;
-        }
         var nowMs = System.getTimer();
-        var dtype = dragEvent.getType();
-
-        if (dtype == WatchUi.DRAG_TYPE_START) {
-            mDragStartX = coords[0];
-            mDragStartY = coords[1];
-            mDragStartAtMs = nowMs;
-            mDragConsumed = false;
-            return false;
+        mSession.notifyUserInteraction(nowMs);
+        var act = mRouter.processDrag(dragEvent, nowMs);
+        if (act == TouchSwipeRouter.TURN_NEXT) {
+            return triggerTouchPageTurn(1, nowMs);
         }
-
-        if (mDragConsumed || mDragStartAtMs == null) {
-            return mDragConsumed;
+        if (act == TouchSwipeRouter.TURN_PREV) {
+            return triggerTouchPageTurn(-1, nowMs);
         }
-
-        var elapsed = Fmt.elapsedMs(nowMs, mDragStartAtMs);
-        if (elapsed > 1500) {
-            return false;
-        }
-
-        var dx = coords[0] - mDragStartX;
-        var dy = coords[1] - mDragStartY;
-        var adx = dx.abs();
-        var ady = dy.abs();
-
-        if (adx >= DRAG_SWIPE_THRESHOLD_PX || ady >= DRAG_SWIPE_THRESHOLD_PX) {
-            mDragConsumed = true;
-            // Primary axis determines direction: Up (dy < 0) or Left (dx < 0) -> Next (+1); Down/Right -> Prev (-1)
-            var step = (ady >= adx)
-                ? ((dy < 0) ? 1 : -1)
-                : ((dx < 0) ? 1 : -1);
-            return triggerTouchPageTurn(step, nowMs);
-        }
-
-        if (dtype == WatchUi.DRAG_TYPE_STOP) {
-            mDragStartAtMs = null;
-        }
-        return false;
-    }
-
-    // Fallback flick handler (0=Up, 90=Right, 180=Down, 270=Left) for diagonal/short touch flicks.
-    public function onFlick(flickEvent as WatchUi.FlickEvent) as Boolean {
-        if (flickEvent.getDistance() < 48) {
-            return false;
-        }
-        var nowMs = System.getTimer();
-        var deg = ((flickEvent.getDirection() % 360) + 360) % 360;
-        // Up (315..45) or Left (225..315) -> Next (+1); Right (45..135) or Down (135..225) -> Prev (-1)
-        var step = (deg >= 225 || deg < 45) ? 1 : -1;
-        return triggerTouchPageTurn(step, nowMs);
+        return (act == TouchSwipeRouter.TURN_CONSUMED);
     }
 
     // Touchscreen tap hit-testing (454x454 FR965 AMOLED):
@@ -328,12 +284,14 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
     //   - Saved After-Action Report: bottom [ DONE ] pill returns to Lobby; left/right edge taps flip pages
     public function onTap(clickEvent as WatchUi.ClickEvent) as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
-        if (isRecentTouchPageTurn(nowMs)) {
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.isTapBlocked(nowMs)) {
             return true;
         }
         var coords = clickEvent.getCoordinates();
-        if (coords.size() < 2) {
+        if (coords == null || coords.size() < 2) {
             return true;
         }
         var x = coords[0];
@@ -419,7 +377,8 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
     }
 
     private function pushPauseMenu() as Void {
-        var menu = new WatchUi.Menu2({:title => mSession.modeName() + " PAUSED"});
+        var title = mSession.isPausePromptPending() ? "STILL EXERCISING?" : (mSession.modeName() + " PAUSED");
+        var menu = new WatchUi.Menu2({:title => title});
         menu.addItem(new WatchUi.MenuItem(
             WatchUi.loadResource(Rez.Strings.MenuResume) as String,
             null, :resume, null
@@ -428,6 +387,11 @@ class WalkHikeDelegate extends WatchUi.BehaviorDelegate {
             WatchUi.loadResource(Rez.Strings.MenuSave) as String,
             null, :save, null
         ));
+        if (mSession.isPausePromptPending()) {
+            menu.addItem(new WatchUi.MenuItem(
+                "Keep Paused", "Reset 15m timer", :keepPaused, null
+            ));
+        }
         if (shouldShowPauseReconnect(mSession.hrm.isConnected())) {
             menu.addItem(new WatchUi.MenuItem(
                 WatchUi.loadResource(Rez.Strings.MenuReconnect) as String,

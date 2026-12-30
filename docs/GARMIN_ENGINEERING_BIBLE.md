@@ -1,6 +1,6 @@
 # Garmin Connect IQ & HRM 600 Engineering Bible (Invariants & Post-Mortem Catalog)
 
-- **Version:** `1.06`
+- **Version:** `1.08`
 - **Effective Date:** `2026-12-30`
 - **Target Hardware & SDK:** Garmin Forerunner 965 (`fr965`, CIQ 5.2 / SDK 9.2.0, Compiler2 `-O 2p -w`) + Garmin HRM 600 (BLE `0x180D` / Garmin `0x0087` Open Mode + ANT+)
 - **Monorepo Single Source of Truth (`C:\Garmin_HRM_Apps`):**
@@ -27,7 +27,7 @@
 
 ---
 
-## 2. Complete Post-Mortem Bug Catalog (`ENG-001` – `ENG-031`)
+## 2. Complete Post-Mortem Bug Catalog (`ENG-001` – `ENG-033`)
 
 Every bug below occurred during real development, 10-agent adversarial audits, or outdoor FR965 + HRM 600 field testing across our 5 apps.
 
@@ -90,8 +90,8 @@ Every bug below occurred during real development, 10-agent adversarial audits, o
 - **Root Cause:** Allowing recombination off a 1-beat anchor with unlimited consecutive recombinations creates a stable `2× R-R` (`1/2× BPM`) sub-harmonic attractor.
 - **Permanent Fix:** Three independent safeguards:
   1. Disable split-beat recombination until `mRecentCount >= 3` validated beats establish a real median anchor.
-  2. Hard-cap `mConsecutiveRecombines < 2` so genuine high-cadence beats can never be summed continuously.
-  3. Cross-check `mDisplayBpm` every second against `hrm.strapBpm()` (`0x2A37`); `> 25%` divergence for `3s` flushes `clearRrState()` immediately.
+  2. Hard-cap `mConsecutiveRecombines < 2` (`RrArtifactFilter.MAX_CONSEC_RECOMBINES = 2`), and reset `mConsecutiveRecombines = 0` **strictly on genuinely normal-length beats (`!isShort`)** — never inside an unconditional `else` when hitting the cap (which previously caused a permanent `1/2x` lock if HR doubled from rest!).
+  3. Cross-check `mDisplayBpm` every second against `hrm.strapBpm()` (`0x2A37`); `> 25%` divergence for `3s` re-anchors `RrArtifactFilter` immediately.
 
 #### `ENG-010` — Premature `3s` Max HR Spike, Arbitrary `"MAX LOCKED"` App Freeze & `+1 BPM` Buzz Storm
 - **Symptom:** During outdoor hill calibration, hitting a new high froze the entire app on `"MAX LOCKED"`, reported `"HILLS 0"` on completion, buzzed 5 times in a row from `172 -> 173 -> 174 -> 177 BPM` while accelerating, and used a too-short `3s` peak window.
@@ -210,17 +210,17 @@ Every bug below occurred during real development, 10-agent adversarial audits, o
   4. Keep Lobby mode/option toggles strictly non-starting; only the bottom Start CTA pill or physical `START` calls `requestStartFromLobby()`.
   5. Replace `Pause Menu2` with `Discard Confirmation` using `WatchUi.switchToView(...)` so Confirmation's built-in auto-pop returns straight to the root view with zero double-pop crashes.
 
-#### `ENG-024` — White Halo Fringe on Colored BMFont Icons, UUID Collisions & Stale `source/*.prg`
-- **Symptom:** Tinted 24 px icons showed ugly gray/white pixel halos against dark cards, and rebuilding `bin/<App>.prg` without updating `source/<App>.prg` left users sideloading an old binary from Windows Explorer.
-- **Permanent Fix:** Author all custom icon fonts as **8-bit grayscale** PNGs with `alphaChnl=1 redChnl=0 greenChnl=0 blueChnl=0` in `icons24.fnt` (verified `4-shade [0,1,2,3]` `.mbc` cache); assign a globally unique 32-hex UUID in every repo's `manifest.xml`; and copy `bin/<App>.prg` -> `source/<App>.prg` with SHA-256 verification on every build.
+#### `ENG-024` — White Halo Fringe on Colored BMFont Icons, UUID Collisions & Stray `source/*.prg`
+- **Symptom:** Tinted 24 px icons showed ugly gray/white pixel halos against dark cards, and leaving duplicate `source/<App>.prg` copies risked sideloading stale binaries from Windows Explorer.
+- **Permanent Fix:** Author all custom icon fonts as **8-bit grayscale** PNGs with `alphaChnl=1 redChnl=0 greenChnl=0 blueChnl=0` in `icons24.fnt` (verified `4-shade [0,1,2,3]` `.mbc` cache); assign a globally unique 32-hex UUID in every repo's `manifest.xml`; and build strictly to a single canonical `bin/<App>.prg` (enforced with zero `source/*.prg` by `node tools/check_all.js`).
 
 #### `ENG-025` — Windows Connect IQ SDK 9.2.0 Unit-Test CLI Flags & Zombie `simulator.exe` Cleanup
 - **Symptom:** Passing `-t` to `monkeyc.bat` or `monkeydo.bat` fails or runs normal launch instead of `(:test)` unit tests, and leaving `simulator.exe` open locks ports or clutters the desktop.
-- **Permanent Fix:** On Windows PowerShell 5.1 with SDK `9.2.0`:
-  1. Compile unit-test `.prg` using `--unit-test` (without `-r`).
-  2. Launch `simulator.exe`, wait `~5s`, and execute `monkeydo.bat bin\<App>_test.prg fr965 /t`.
+- **Permanent Fix:** On Windows PowerShell 5.1 with SDK `9.2.0` (automated via `tools/build_and_test.ps1`):
+  1. Compile unit-test `.prg` using `--unit-test` (without `-r`) into `%TEMP%` so release `bin/<App>.prg` is never overwritten.
+  2. Launch `simulator.exe`, wait `~5s`, and execute `monkeydo.bat <test.prg> fr965 /t`.
   3. **Always** wrap simulator test or screenshot runs in `try { ... } finally { Get-Process simulator -ErrorAction SilentlyContinue | Stop-Process -Force }`.
-  4. Re-compile release `.prg` with `-r -O 2p -w` (`0` warnings) immediately afterward so `bin\<App>.prg` and `source\<App>.prg` are never left containing debug/unit-test bytecode.
+  4. Compile release `.prg` with `-r -O 2p -w` (`0` warnings) strictly to `bin\<App>.prg`.
 
 ---
 
@@ -283,3 +283,37 @@ Every bug below occurred during real development, 10-agent adversarial audits, o
   3. **Canonical Sensor Teardown Order:** `Sensor.enableSensorEvents(null)` -> `Sensor.enableSensorType(SENSOR_ONBOARD_HEARTRATE)` -> `Sensor.disableSensorType(SENSOR_HEARTRATE)` (plus bike sensors in Cycling) -> `Sensor.setEnabledSensors([])`.
   4. **Unconditional `SCAN_STATE_OFF` & `ENG-007` State Reset:** `teardownBle()` unconditionally calls `BluetoothLowEnergy.setScanState(SCAN_STATE_OFF)` and `stopListening()` clears `mPendingNativeReenable = false` + connection state across all 5 apps.
   5. **Strict `PHASE_ACTIVE`-Only, Zero-`DISPLAY_OFF` Backlight Hold:** `manageScreenKeepAwake` never runs in `PHASE_LOBBY`, never wakes `DISPLAY_OFF`, and caps AOD hands-free re-wakes in `Biofeedback` / `Mobility` at `MAX_HANDSFREE_AWAKE_MS = 900000` (`15 min`).
+
+#### `ENG-032` — Shared Multi-Root Architecture (`shared/core` & `shared/outdoor`), Centered Float32 DFA Residuals, Sanitizer Bypass Closure & Phase 2 Power Timeouts (`v1.07`)
+- **Hazards Eliminated via Monorepo Deduplication (5-Agent Refactor Audit Phase 1):**
+  1. **Cross-App Copy-Paste Drift (`~4,700` Duplicated Lines):** Five diverging copies of `HrmManager`, `FullSeriesBuffer`, `CardioRespEngine`/`StaminaEngine`, `ZoneTracker`, R-R split-beat filters, HR sanitizers, and touch delegates caused fixed bugs to recur in sibling apps (`Walk_Hike`/`Biofeedback`/`Mobility` missing `getServiceUuids()` null guard and `mExternalProofAlive`; `Walk_Hike`/`Cycling` retaining dead `mAllRegisteredExternalDisabled`; `Biofeedback`/`Mobility` double-popping `Confirmation` and triggering pause/exit on `SWIPE_RIGHT`).
+  2. **Permanent `1/2x` Split-Beat HR Lock:** Resetting `mConsecutiveRecombines = 0` inside an unconditional `else` when `mConsecutiveRecombines == 2` let a genuine 2x HR jump alternate recombining indefinitely instead of breaking out after 2 pairs.
+  3. **`effectiveHeartRate()` Sanitizer Bypass & 14s HR Timestamp Laundering:** Returning raw `Activity.getActivityInfo().currentHeartRate` before `HrSanitizer` bypassed spike filtering on live UI & HR curves, while feeding 6s-old cached HR into `HrmManager`'s 8s watchdog created a 14s phantom keepalive.
+  4. **Paused BLE Reconnect Livelock:** During `PHASE_PAUSED`, `PASSIVE_SCAN_REST_PAUSED_MS` (`14–20s`) + `3.5s` scan window exceeded the `22s` 2-packet confirmation span, preventing a dropped strap from ever locking while paused.
+  5. **Float32 DFA Prefix-Sum Cancellation (`-0.136` Bias) & Zone-1 RSA False Redline:** Global `P2[N]` prefix squares lost precision in IEEE-754 Float32 on slow waves + small jitter; strong resting/easy-walk vagal RSA at Zone-1 HR depressed $\alpha_1$ toward `0.50` and false-alarmed `REDLINE · WALL`; and `hasFreshBr == false` had a dead-zone dropping `sPct >= 45` into `STAM_CRUISE`.
+  6. **Missing `fitcontributions.xml` & `CoreFmt` 64-Bit `Long` Boxing:** `Walk_Hike`, `Biofeedback`, and `Mobility` lacked `resources/fitcontributions/fitcontributions.xml`; `elapsedMs()` boxed 64-bit `Long` objects on every 15 Hz / 1 Hz call.
+- **Permanent Fix (`shared/core/` + `shared/outdoor/` + `tools/build_and_test.ps1`):**
+  1. Consolidated all 5 apps onto multi-root `monkey.jungle`: `shared/core/` (`CoreFmt`, `FullSeriesBuffer`, `RrArtifactFilter`, `HrSanitizer`, `HrmManager`, `TouchSwipeRouter`) for all 5 apps, plus `shared/outdoor/` (`DfaStaminaEngine`, `ZoneTracker`) strictly for the 3 outdoor GPS apps (`Walk_Hike`, `4x4`, `Cycling`).
+  2. `RrArtifactFilter` resets `mConsecutiveRecombines` strictly on `!isShort`, enforces `< 2` with `< 260 ms` EMG exemption, and tracks `lastBeatWasAdjacent()` so `rMSSD` never diffs across rejected gaps.
+  3. `DfaStaminaEngine` upgrades to `DFA_RING_CAP = 300`, `DFA_MIN_BEATS = 90`, `MAX_ARTIFACT_PCT = 5`, linear artifact interpolation, single-array centered Float32 box residuals (`< 0.0001` error), personal Zone-1 `setEasyHrFloorBpm()` RSA guard, 45s frozen-BR detection, 2-tick state hysteresis, and pause strain freeze.
+  4. `HrmManager` adds `PASSIVE_SCAN_REST_CANDIDATE_MS = 1500` (breaking paused livelock), null-guarded `getServiceUuids()`, `mExternalProofAlive`, zero `mAllRegisteredExternalDisabled`, and `suppressHapticsUntil()`.
+  5. Added missing `fitcontributions.xml` to `Walk_Hike`, `Biofeedback`, and `Mobility`; unified `CoreFmt` zero-alloc 32-bit math; unified `HrSanitizer` (`PREV_FRESH_MS = 6000`, symmetric consistent ticks) + `TouchSwipeRouter` (`SWIPE_RIGHT` isolation + `switchToDiscardConfirmation()`); and unified build/test verification via `tools/build_and_test.ps1`.
+- **Approved Phase 2 Power-Lifecycle Specifications (FR965 Native `AppBase.onDisplayModeChanged()`):**
+  - **Saved After-Action Report Auto-Exit:** **`5 minutes`** (`300,000 ms`) in `PHASE_SAVED` -> cleanly invoke `System.exit()` if the user has not already exited.
+  - **Paused Activity Inactivity Prompt:** **`15 minutes`** (`900,000 ms`) in `PHASE_PAUSED` -> alert *"Are you still exercising?"* (haptic/tone prompt + radio/GPS conservation).
+
+#### `ENG-033` — Shared Power/Sensor/GPS/FIT Lifecycle Controllers, 5m Saved Auto-Exit / 15m Paused Prompt, & Domain Physiology/DSP Upgrades (`v1.08`)
+- **Hazards Eliminated Across All 5 WatchApps (5-Agent Refactor Audit Phase 2):**
+  1. **Self-Defeating `15 min` Hands-Free Backlight Cap (`Biofeedback` & `Mobility`):** Auto-rewaking from `DISPLAY_LOW_POWER` to `DISPLAY_HIGH_POWER` refreshed `mLastUserInteractAtMs = nowMs` on the next tick, resetting the `15 min` (`900,000 ms`) cap indefinitely.
+  2. **Broken Active-Ride `48s` Screen Hold (`Cycling`):** `pulseBacklightSafe` gated on `mLastUserInteractAtMs`, so after the first `48s`, wrist raises never refreshed the hold without manually pressing a button.
+  3. **Sleeping-Lobby First-Tap Hazard & Unwaking Wrist Raise:** Tapping a sleeping Lobby could fall through into `requestStartFromLobby()` or `reconnectNow()`, and wrist raises did not wake a `0 Hz` sleeping Lobby without `AppBase.onDisplayModeChanged()`.
+  4. **Unbounded Paused GPS/Radio Burn & Stale Saved AAR:** Pausing indefinitely kept SatIQ GPS & passive radios awake forever, and leaving the watch on a Saved AAR screen kept the app loaded indefinitely.
+  5. **Domain Math, Kinematics & Physiology Bugs Fixed:**
+     - **Walk/Hike:** `StepSegmentTracker.onPause()` now flushes altitude/distance ring history (preventing resume cliff-grade spikes); `SolarHelper` handles Polar Day (`"24H DAY"`) & Polar Night (`"NO SUN"`); `teBenefitLabel(< 1.0)` corrected to `"NO BENEFIT"`.
+     - **4x4:** `CAL_TOP` fixed anchor (`mTopAnchorAltM`) makes stepped-climb `CAL_TOP -> CAL_ASCENDING` transitions reachable; `detectRunningStride()` evaluates `HR >= 85%` before `walkingFlag` (supporting uphill power-hiking & treadmills); `mPendingRelockChirp` restores post-dip `CUE_R2D2_LOCK_IN`; `PEAK_WIN_SEC` tuned to `5s` (~15 beats) with submaximal-effort downward-recalibration guard (`>= 1` climb, `>= 145 BPM`, `>= 85%` prior Max HR); Rep 3–4 cardiac-drift audio tolerance (`> 97%` for `8s`, visual still `> 95%`); Hill Intervals `< 60%` descent grace; and clinical 60-second Heart Rate Recovery (`HRR60`) tracked & displayed during `ST_REST`.
+     - **Cycling:** Layer-2 Durability upgraded to pure HR-Reserve efficiency (`W / (HR - HR_rest)`), `±20%` power-band matching against baseline climb, `25s` climb on-kinetics skip, `10 min` warmup + `20 min` separation; MTB `Crr` raised to `0.0200`; `gravFrac` denominator uses `fGrav + fRoll + |fAero| + |fAccel|` so tailwinds/deceleration cannot spoof climb lock.
+     - **Biofeedback:** IMST suppresses `rMSSD` during loaded Mueller maneuvers and `15s` post-set baroreceptor washout; Resonance Finder pins breaths to their originating stage, flushes the `28`-beat coherence ring on stage change, scores by OLS harmonic RSA amplitude, and rejects 180° inverted-phase anti-resonance; cached `currentPacerSnap()` eliminates 30 Hz `Dictionary` churn.
+     - **Mobility:** 3-axis vector bilinear tremor HPF captures horizontal postural shaking at full unity gain; accel-only angular velocity cross-product sign fixed `(g × prevG) / dt`; polar azimuth singularity guarded when `|gz| > 0.99`; micro-twitch grace checks hold milestones; stretch-release baseline locked over `5..15s` with `>= 20s` evaluation; Calisthenics/Yoga isometric holds classify as `RELEASE_ISO_LOAD` (`"ISO LOAD"`); and `:heartBeatIntervals` requested only when external HRM 600 is connected.
+- **Permanent Fix (`DisplayPowerGuard.mc`, `SensorPowerController.mc`, `FitFieldWriter.mc`, `SatIqGpsAdapter.mc`):**
+  1. All 5 apps implement native FR965 `AppBase.onDisplayModeChanged()`, unified `0.2 Hz` AOD redraw, `350 ms` double-dispatch-safe first-tap Lobby wake consumption, `15-min` Paused *"Still Exercising?"* prompt + GPS/radio conservation, and lightweight one-shot `5-min` Saved AAR auto-exit (`System.exit()`).
+  2. All 5 apps delegate sensor lifecycle + OHR suppression to `SensorPowerController`, Smart-Recording `.FIT` dedupe + safe save/discard to `FitFieldWriter`, and outdoor SatIQ GPS to `SatIqGpsAdapter`.

@@ -82,7 +82,8 @@ function testFourByFourFullLifecycleAndAntiCheat(logger as Test.Logger) as Boole
     Test.assert(sawTooHigh);
     Test.assert(eng.isTooHighActive());
 
-    // 7. Dip < 85% (160 BPM <= workLow - 3) for 2s after reaching zone -> warns CUE_TOO_LOW without crediting 85%+ zone time
+    // 7. Dip < 85% (160 BPM <= workLow - 3) for 2s after reaching zone -> warns CUE_TOO_LOW without crediting 85%+ zone time;
+    //    climbing back >= 85% for 2s MUST fire CUE_R2D2_LOCK_IN re-lock confirmation (Bug #17b regression guard!)
     var zoneBeforeDip = eng.totalZoneWorkSec();
     eng.onActiveSecondTick(160, 160, true, 100.0f, 80.0f, 2.6f, t, t * 1000);
     t += 1;
@@ -91,6 +92,16 @@ function testFourByFourFullLifecycleAndAntiCheat(logger as Test.Logger) as Boole
     Test.assert(eng.isBelowWorkWarnActive());
     Test.assertEqual(eng.totalZoneWorkSec(), zoneBeforeDip);
     t += 1;
+
+    // Climb back into zone >= 85% (173 BPM) for 2s -> fires CUE_R2D2_LOCK_IN re-lock chirp!
+    var cRelock1 = eng.onActiveSecondTick(173, 173, true, 100.0f, 85.0f, 3.4f, t + 10, (t + 10) * 1000);
+    Test.assertEqual(cRelock1, IntervalAudio.CUE_NONE);
+    var cRelock2 = eng.onActiveSecondTick(174, 174, true, 100.0f, 88.4f, 3.4f, t + 11, (t + 11) * 1000);
+    Test.assertEqual(cRelock2, IntervalAudio.CUE_R2D2_LOCK_IN);
+    t += 12;
+
+    // Verify uphill power-hiking override: walkingFlag == true at >= 85% HRmax MUST still detect active effort!
+    Test.assertEqual(IntervalEngine.detectRunningStride(true, 118, 1.3f, 172, 170), true);
 
     // 8. Strap loss (hrTrusted == false / null) freezes 4:00 clock WITHOUT false CUE_TOO_LOW, then resumes on recovery!
     var remDrop = eng.workRemainingSec();
@@ -120,12 +131,16 @@ function testFourByFourFullLifecycleAndAntiCheat(logger as Test.Logger) as Boole
     Test.assertEqual(eng.completedReps(), 1);
 
     // 10. Active recovery in CERG 60-70% band (132 BPM = 66%) MUST NOT nag; dropping < 60% (112 < 120) for 4s warns CUE_TOO_LOW!
+    //     Also verify clinical HRR60 captures (178 - 132 = 46 BPM) at 60s of recovery!
     eng.setGaitTelemetry(true, 114);
-    for (var okR = 0; okR < 5; okR++) {
-        Test.assertEqual(eng.onActiveSecondTick(132, 132, true, 100.0f, 200.0f, 1.5f, t, t * 1000), IntervalAudio.CUE_NONE);
+    for (var okR = 0; okR < 60; okR++) {
+        var cOkR = eng.onActiveSecondTick(132, 132, true, 100.0f, 200.0f, 1.5f, t, t * 1000);
+        Test.assertEqual(cOkR, IntervalAudio.CUE_NONE);
         Test.assert(!eng.isTooLowRestActive());
         t += 1;
     }
+    Test.assertEqual(eng.lastHrr60Bpm(), 46);
+    Test.assertEqual(eng.bestHrr60Bpm(), 46);
     var sawRestLow = false;
     for (var rl = 0; rl < 4; rl++) {
         if (eng.onActiveSecondTick(112, 112, true, 100.0f, 210.0f, 1.1f, t, t * 1000) == IntervalAudio.CUE_TOO_LOW) {
@@ -136,11 +151,31 @@ function testFourByFourFullLifecycleAndAntiCheat(logger as Test.Logger) as Boole
     Test.assert(sawRestLow);
     Test.assert(eng.isTooLowRestActive());
 
-    // 11. Complete remaining 3 reps + Rep 4 final cooldown (verify Rep 4 cooldown never nags < 60%)
+    // 11. Complete remaining 3 reps + Rep 4 final cooldown:
+    //     Verify Rep 3 cardiac-drift tolerance (192 BPM = 96% > 95% shows visual high WITHOUT audio nag,
+    //     while > 97% = 196 BPM for 8s still alarms!) and Rep 4 cooldown never nags < 60%.
     eng.setGaitTelemetry(false, 168);
     var sawComplete = false;
+    var checkedRep3Drift = false;
     var safety = 0;
     while (eng.state() != IntervalEngine.ST_COMPLETE && safety < 2500) {
+        if (!checkedRep3Drift && eng.rep() == 3 && eng.state() == IntervalEngine.ST_WORK_RUNNING && eng.workRemainingSec() > 30) {
+            checkedRep3Drift = true;
+            for (var dr = 0; dr < 6; dr++) {
+                var cDr = eng.onActiveSecondTick(192, 192, true, 100.0f, 500.0f, 3.6f, t, t * 1000);
+                Test.assert(cDr != IntervalAudio.CUE_TOO_HIGH);
+                t += 1;
+            }
+            Test.assert(eng.isTooHighActive());
+            var sawRep3HardHigh = false;
+            for (var dh = 0; dh < 8; dh++) {
+                if (eng.onActiveSecondTick(196, 196, true, 100.0f, 500.0f, 3.7f, t, t * 1000) == IntervalAudio.CUE_TOO_HIGH) {
+                    sawRep3HardHigh = true;
+                }
+                t += 1;
+            }
+            Test.assert(sawRep3HardHigh);
+        }
         var targetHr = (eng.state() == IntervalEngine.ST_REST)
             ? ((eng.rep() == 4) ? 105 : 130)
             : ((eng.state() == IntervalEngine.ST_WAIT_STRIDE) ? 140 : 178);
@@ -152,6 +187,7 @@ function testFourByFourFullLifecycleAndAntiCheat(logger as Test.Logger) as Boole
         t += 1;
         safety += 1;
     }
+    Test.assert(checkedRep3Drift);
     Test.assert(sawComplete);
     Test.assertEqual(eng.state(), IntervalEngine.ST_COMPLETE);
     Test.assertEqual(eng.completedReps(), 4);
@@ -188,33 +224,31 @@ function testAntiHarmonicRrAndPeak3sImmunity(logger as Test.Logger) as Boolean {
     var recBpm = eng.instantaneousBpm(nowMs);
     Test.assert(recBpm != null && (recBpm as Number) >= 158 && (recBpm as Number) <= 172);
 
-    // 3. 15-second sustained rolling mean ignores short 3s spikes AND resets across null dropout gaps!
-    for (var s0 = 0; s0 < 12; s0++) {
+    // 3. 5-second sustained rolling mean ignores isolated 1s spikes AND resets across null dropout gaps!
+    for (var s0 = 0; s0 < 4; s0++) {
         eng.onActiveSecondTick(160, 160, true, 50.0f, 10.0f + s0.toFloat() * 3.0f, 3.0f, 1 + s0, 50000 + s0 * 1000);
     }
-    // Only 12s elapsed (< 15s) -> sustainedPeakHr MUST still be null!
+    // Only 4s elapsed (< 5s) -> sustainedPeakHr MUST still be null!
     Test.assert(eng.sustainedPeakHr() == null);
 
-    // 3 brief high samples (160x12 + 205x3 -> mean = 169, NOT 205!)
-    for (var sp = 0; sp < 3; sp++) {
-        eng.onActiveSecondTick(205, 205, true, 50.0f, 50.0f + sp.toFloat() * 3.0f, 3.0f, 13 + sp, 62000 + sp * 1000);
-    }
+    // 1 isolated high sample (160x4 + 205x1 -> mean = 169, NOT 205!)
+    eng.onActiveSecondTick(205, 205, true, 50.0f, 25.0f, 3.0f, 5, 54000);
     Test.assertEqual(eng.sustainedPeakHr(), 169);
 
-    // Clear prior 15s window, then verify [10s @ 190] + [1s dropout] + [10s @ 190] NEVER stitches across the gap!
-    eng.onActiveSecondTick(null, null, false, 50.0f, 65.0f, 3.0f, 19, 69000);
-    for (var g1 = 0; g1 < 10; g1++) {
-        eng.onActiveSecondTick(190, 190, true, 50.0f, 70.0f + g1.toFloat() * 3.0f, 3.5f, 20 + g1, 70000 + g1 * 1000);
+    // Clear prior 5s window, then verify [3s @ 190] + [1s dropout] + [3s @ 190] NEVER stitches across the gap!
+    eng.onActiveSecondTick(null, null, false, 50.0f, 30.0f, 3.0f, 6, 55000);
+    for (var g1 = 0; g1 < 3; g1++) {
+        eng.onActiveSecondTick(190, 190, true, 50.0f, 35.0f + g1.toFloat() * 3.0f, 3.5f, 7 + g1, 56000 + g1 * 1000);
     }
-    eng.onActiveSecondTick(null, null, false, 50.0f, 105.0f, 3.5f, 31, 81000);
-    for (var g2 = 0; g2 < 10; g2++) {
-        eng.onActiveSecondTick(190, 190, true, 50.0f, 110.0f + g2.toFloat() * 3.0f, 3.5f, 32 + g2, 82000 + g2 * 1000);
+    eng.onActiveSecondTick(null, null, false, 50.0f, 45.0f, 3.5f, 10, 59000);
+    for (var g2 = 0; g2 < 3; g2++) {
+        eng.onActiveSecondTick(190, 190, true, 50.0f, 50.0f + g2.toFloat() * 3.0f, 3.5f, 11 + g2, 60000 + g2 * 1000);
     }
-    Test.assertEqual(eng.sustainedPeakHr(), 169); // Still 169 because 10 + gap + 10 < 15 consecutive!
+    Test.assertEqual(eng.sustainedPeakHr(), 169); // Still 169 because 3 + gap + 3 < 5 consecutive!
 
-    // Complete 5 more consecutive trusted ticks at 190 (15 consecutive @ 190!) -> updates sustainedPeakHr to 190!
-    for (var g3 = 0; g3 < 5; g3++) {
-        eng.onActiveSecondTick(190, 190, true, 50.0f, 145.0f + g3.toFloat() * 3.0f, 3.5f, 42 + g3, 92000 + g3 * 1000);
+    // Complete 2 more consecutive trusted ticks at 190 (5 consecutive @ 190!) -> updates sustainedPeakHr to 190!
+    for (var g3 = 0; g3 < 2; g3++) {
+        eng.onActiveSecondTick(190, 190, true, 50.0f, 65.0f + g3.toFloat() * 3.0f, 3.5f, 14 + g3, 63000 + g3 * 1000);
     }
     Test.assertEqual(eng.sustainedPeakHr(), 190);
     Test.assertEqual(eng.newMaxHrObserved(), 190);
@@ -345,6 +379,22 @@ function testFourPhaseHillDetectorAcrossAsymmetricTerrain(logger as Test.Logger)
     Test.assertEqual(eng.calState(), IntervalEngine.CAL_ASCENDING);
     Test.assertEqual(eng.validClimbs(), 2);
     Test.assertEqual(eng.sustainedPeakHr(), 188);
+
+    // 7. Bug #14 Regression Guard: Brief flat false summit (CAL_TOP) followed by gentle stepped re-climb
+    //    (+0.30 m/s increments, well under 0.85m/tick!) MUST cleanly exit CAL_TOP back into CAL_ASCENDING!
+    for (var bench = 0; bench < 4; bench++) {
+        dist += 2.5f;
+        eng.onActiveSecondTick(182, 182, true, alt, dist, 2.5f, t, t * 1000);
+        t += 1;
+    }
+    Test.assertEqual(eng.calState(), IntervalEngine.CAL_TOP);
+    for (var stepUp = 0; stepUp < 6; stepUp++) {
+        dist += 3.0f;
+        alt += 0.30f;
+        eng.onActiveSecondTick(186, 186, true, alt, dist, 3.0f, t, t * 1000);
+        t += 1;
+    }
+    Test.assertEqual(eng.calState(), IntervalEngine.CAL_ASCENDING);
     return true;
 }
 
@@ -443,6 +493,18 @@ function testHillLapsDualVolumeTargetsAlertWithoutAutoStopping(logger as Test.Lo
         t += 1;
     }
     Test.assert(sawHigh);
+
+    // 3b. Descent grace: dropping < 60% (112 < 120) while actively DESCENDING a hill MUST NOT nag CUE_TOO_LOW!
+    for (var desc = 0; desc < 14; desc++) {
+        dist += 3.0f;
+        alt -= 0.35f;
+        var cDesc = eng.onActiveSecondTick(112, 112, true, alt, dist, 3.0f, t, t * 1000);
+        if (eng.calState() == IntervalEngine.CAL_DESCENDING) {
+            Test.assert(cDesc != IntervalAudio.CUE_TOO_LOW);
+            Test.assert(!eng.isTooLowRestActive());
+        }
+        t += 1;
+    }
 
     // 4. Accumulate purely cumulatively across a continuous >5 min climb (NO 4-min stop alert!) up to 960s (16:00) @ >= 80%
     var saw80Milestone = false;

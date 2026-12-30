@@ -17,13 +17,22 @@ const assert = require("assert");
 
 const ROOT = path.resolve(__dirname, "..");
 const SRC_DIR = path.join(ROOT, "source");
+const SHARED_CORE = path.resolve(ROOT, "..", "shared", "core");
+const SHARED_OUTDOOR = path.resolve(ROOT, "..", "shared", "outdoor");
 
-// 1. Audit Monkey C sources for String `==` / `!=` literal identity pitfalls
-const mcFiles = fs.readdirSync(SRC_DIR).filter((f) => f.endsWith(".mc"));
-assert(mcFiles.length >= 8, "Expected at least 8 Monkey C source modules");
+// 1. Audit Monkey C sources across app source/ + shared/core/ + shared/outdoor/
+const mcEntries = [];
+for (const dir of [SRC_DIR, SHARED_CORE, SHARED_OUTDOOR]) {
+    if (fs.existsSync(dir)) {
+        for (const f of fs.readdirSync(dir).filter((name) => name.endsWith(".mc"))) {
+            mcEntries.push({ file: f, fullPath: path.join(dir, f) });
+        }
+    }
+}
+assert(mcEntries.length >= 12, `Expected at least 12 Monkey C source modules (app + shared), found ${mcEntries.length}`);
 
-for (const file of mcFiles) {
-    const text = fs.readFileSync(path.join(SRC_DIR, file), "utf8");
+for (const { file, fullPath } of mcEntries) {
+    const text = fs.readFileSync(fullPath, "utf8");
     const lines = text.split(/\r?\n/);
     lines.forEach((line, idx) => {
         const stripped = line.replace(/\/\/.*$/, "");
@@ -52,24 +61,30 @@ for (const file of mcFiles) {
     });
 }
 const sessionText = fs.readFileSync(path.join(SRC_DIR, "WorkoutSession.mc"), "utf8");
+const powerGuardText = fs.readFileSync(path.join(SHARED_CORE, "DisplayPowerGuard.mc"), "utf8");
+const sensorCtrlText = fs.readFileSync(path.join(SHARED_CORE, "SensorPowerController.mc"), "utf8");
+const gpsText = fs.readFileSync(path.join(SHARED_OUTDOOR, "SatIqGpsAdapter.mc"), "utf8");
+
 assert(
-    sessionText.includes("System.getDisplayMode()"),
-    "WorkoutSession.mc must inspect System.getDisplayMode() for AMOLED power management"
+    sessionText.includes("DisplayPowerGuard") && powerGuardText.includes("System.getDisplayMode()"),
+    "WorkoutSession.mc + DisplayPowerGuard must inspect System.getDisplayMode() for AMOLED power management"
 );
 assert(
-    /Sensor\.enableSensorEvents\s*\(\s*method\s*\(\s*:onSensorEvent\s*\)\s*\)/.test(sessionText) &&
-        /Sensor\.enableSensorEvents\s*\(\s*null\s*\)/.test(sessionText),
-    "WorkoutSession.mc must enable 1-Hz native Sensor.enableSensorEvents in Lobby/Active and pass null on teardown"
+    sessionText.includes("SensorPowerController") &&
+        /Sensor\.enableSensorEvents\s*\(\s*callback\s*\)/.test(sensorCtrlText) &&
+        /Sensor\.enableSensorEvents\s*\(\s*null\s*\)/.test(sensorCtrlText),
+    "WorkoutSession.mc + SensorPowerController must enable native Sensor.enableSensorEvents and pass null on teardown"
 );
 assert(
-    /Sensor\.disableSensorType\s*\(\s*Sensor\.SENSOR_ONBOARD_HEARTRATE\s*\)/.test(sessionText),
-    "WorkoutSession.mc must suppress onboard wrist optical HR (SENSOR_ONBOARD_HEARTRATE) when external HRM strap is locked"
+    /Sensor\.disableSensorType\s*\(\s*Sensor\.SENSOR_ONBOARD_HEARTRATE\s*\)/.test(sensorCtrlText),
+    "SensorPowerController must suppress onboard wrist optical HR (SENSOR_ONBOARD_HEARTRATE) when external HRM strap is locked"
 );
 assert(
-    /Position\.enableLocationEvents\s*\(\s*Position\.LOCATION_DISABLE\s*,\s*null\s*\)/.test(sessionText),
-    "WorkoutSession.mc must disable GPS cleanly with Position.enableLocationEvents(Position.LOCATION_DISABLE, null)"
+    sessionText.includes("SatIqGpsAdapter") &&
+        /Position\.enableLocationEvents\s*\(\s*Position\.LOCATION_DISABLE\s*,\s*null\s*\)/.test(gpsText),
+    "WorkoutSession.mc + SatIqGpsAdapter must disable GPS cleanly with Position.enableLocationEvents(Position.LOCATION_DISABLE, null)"
 );
-console.log(`[PASS] String .equals(), 32-bit timer, & zero-hijack native .FIT radio audit across ${mcFiles.length} Monkey C modules`);
+console.log(`[PASS] String .equals(), 32-bit timer, & zero-hijack native .FIT radio audit across ${mcEntries.length} Monkey C modules`);
 
 // 2. Verify icons24.fnt uses grayscale alphaChnl=1 and compiled .mbc has 4-level AA
 const fntText = fs.readFileSync(path.join(ROOT, "resources", "fonts", "icons24.fnt"), "utf8");

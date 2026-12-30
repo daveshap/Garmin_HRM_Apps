@@ -21,7 +21,7 @@ function sessionHrStatsStrictlyMatchRecordedFitSessionValues(logger as Test.Logg
 (:test)
 function nativeTrainingEffectBandsAndNullPlaceholdersHold(logger as Test.Logger) as Boolean {
     Test.assertEqual(WorkoutSession.teBenefitLabel(-1.0f).equals("UNAVAILABLE"), true);
-    Test.assertEqual(WorkoutSession.teBenefitLabel(0.5f).equals("RECOVERY"), true);
+    Test.assertEqual(WorkoutSession.teBenefitLabel(0.5f).equals("NO BENEFIT"), true);
     Test.assertEqual(WorkoutSession.teBenefitLabel(1.6f).equals("MINOR"), true);
     Test.assertEqual(WorkoutSession.teBenefitLabel(2.4f).equals("MAINTAINING"), true);
     Test.assertEqual(WorkoutSession.teBenefitLabel(3.5f).equals("IMPROVING"), true);

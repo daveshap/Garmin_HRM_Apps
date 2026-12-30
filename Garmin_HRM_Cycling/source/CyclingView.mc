@@ -230,12 +230,19 @@ class CyclingView extends WatchUi.View {
     // ------------------------------------------------------------------ Dimmed Low-Power AOD (< 8% lit, 15s orbit)
 
     private function drawLowPowerAod(dc as Graphics.Dc, phase as Number, isMetricDist as Boolean) as Void {
-        var slot = (((System.getTimer().toLong() & 0xFFFFFFFFL) / 15000L) % 4L).toNumber();
+        var slot = ((System.getTimer() & 0x7FFFFFFF) / 15000) % 4;
         var ox = (slot == 1) ? 3 : ((slot == 3) ? -3 : 0);
         var oy = (slot == 2) ? 3 : ((slot == 0) ? -3 : 0);
         var cx = CX + ox;
 
         if (phase == CyclingSession.PHASE_LOBBY) {
+            if (mSession.isLobbySleeping()) {
+                dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
+                dc.drawText(cx, 150 + oy, fB38, "SLEEPING", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+                dc.setColor(Pal.AOD_CYAN, Graphics.COLOR_TRANSPARENT);
+                dc.drawText(cx, 224 + oy, fB44, "TAP TO WAKE", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+                return;
+            }
             dc.setColor(Pal.AOD_CYAN, Graphics.COLOR_TRANSPARENT);
             dc.drawText(cx, 150 + oy, fB38, mSession.modeName() + " READY", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
             var hrmOk = mSession.hrm.isConnected();
@@ -257,7 +264,7 @@ class CyclingView extends WatchUi.View {
 
         var strapOk = mSession.hrm.isConnected();
         var topTxt = (phase == CyclingSession.PHASE_PAUSED)
-            ? "PAUSED"
+            ? (mSession.isPausePromptPending() ? "STILL GOING?" : "PAUSED")
             : (strapOk ? "HRM OK" : "NO HRM");
         var topCol = (phase == CyclingSession.PHASE_PAUSED)
             ? Pal.AOD_AMBER
@@ -325,7 +332,7 @@ class CyclingView extends WatchUi.View {
 
         var subDesc = (mode == CyclingSession.MODE_ROAD)
             ? "TARMAC · Crr 0.0045"
-            : ((mode == CyclingSession.MODE_GRAVEL) ? "MIXED DIRT · Crr 0.0068" : "TRAIL · Crr 0.0110");
+            : ((mode == CyclingSession.MODE_GRAVEL) ? "MIXED DIRT · Crr 0.0068" : "TRAIL · Crr 0.0200");
         dc.setColor(Pal.DIM, Graphics.COLOR_TRANSPARENT);
         dc.drawText(CX, 220, fB24, subDesc, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
@@ -341,15 +348,16 @@ class CyclingView extends WatchUi.View {
         dc.drawText(315, 279, fB24, awakeOn ? "SCRN: 48S" : "SCRN: STD", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
         // 4. Bottom Start CTA Pill (y = 316..392, w = 276, h = 76, r = 38 -> 29px clean bezel clearance!)
+        var sleeping = mSession.isLobbySleeping();
         var armed = mSession.isWristOverrideArmed();
-        var ctaFill = hrmOk ? (gpsOk ? Pal.HRM_OK : Pal.CARD_BG) : (armed ? Pal.HRM_DROP : Pal.CARD_BG);
-        var ctaBorder = hrmOk ? (gpsOk ? Pal.HRM_OK : Pal.HRM_SEARCH) : Pal.HRM_DROP;
-        var ctaInk = hrmOk ? (gpsOk ? 0x05080D : Pal.HRM_SEARCH) : (armed ? 0x05080D : 0xFF7B88);
-        var ctaTxt = hrmOk
-            ? ("START " + mSession.modeName())
-            : (armed ? "CONFIRM WRIST" : "WAIT FOR HRM");
+        var ctaFill = sleeping ? Pal.CARD_BG : (hrmOk ? (gpsOk ? Pal.HRM_OK : Pal.CARD_BG) : (armed ? Pal.HRM_DROP : Pal.CARD_BG));
+        var ctaBorder = sleeping ? Pal.DIM : (hrmOk ? (gpsOk ? Pal.HRM_OK : Pal.HRM_SEARCH) : Pal.HRM_DROP);
+        var ctaInk = sleeping ? Pal.DIM : (hrmOk ? (gpsOk ? 0x05080D : Pal.HRM_SEARCH) : (armed ? 0x05080D : 0xFF7B88));
+        var ctaTxt = sleeping
+            ? "TAP TO WAKE"
+            : (hrmOk ? ("START " + mSession.modeName()) : (armed ? "CONFIRM WRIST" : "WAIT FOR HRM"));
 
-        if (!hrmOk && !armed && Fmt.pulseSecondOn(nowMs)) {
+        if (!sleeping && !hrmOk && !armed && Fmt.pulseSecondOn(nowMs)) {
             ctaBorder = 0xFF7B88;
         }
         drawPill(dc, 89, 316, 276, 76, 38, ctaFill, ctaBorder, 3);
@@ -381,9 +389,11 @@ class CyclingView extends WatchUi.View {
         }
 
         if (mSession.phase() == CyclingSession.PHASE_PAUSED) {
-            drawPill(dc, 128, 392, 198, 36, 18, Pal.HRM_SEARCH, Pal.HRM_SEARCH, 0);
+            var pBanner = mSession.isPausePromptPending() ? "STILL EXERCISING?" : "START · RESUME";
+            var pW = mSession.isPausePromptPending() ? 228 : 198;
+            drawPill(dc, CX - (pW / 2), 392, pW, 36, 18, Pal.HRM_SEARCH, Pal.HRM_SEARCH, 0);
             dc.setColor(0x05080D, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(CX, 410, fB24, "START · RESUME", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            dc.drawText(CX, 410, fB24, pBanner, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         }
     }
 
@@ -420,9 +430,10 @@ class CyclingView extends WatchUi.View {
         }
 
         if (mSession.phase() == CyclingSession.PHASE_PAUSED) {
+            var pTxt = mSession.isPausePromptPending() ? "STILL?" : "PAUSED";
             drawPill(dc, 232, 44, 114, 34, 12, Pal.HRM_SEARCH, Pal.HRM_SEARCH, 0);
             dc.setColor(0x05080D, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(289, 61, fB24, "PAUSED", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            dc.drawText(289, 61, fB24, pTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         } else {
             var gpsOk = mSession.isGpsLocked();
             var gpsCol = gpsOk ? Pal.HRM_OK : Pal.HRM_SEARCH;
@@ -798,17 +809,17 @@ class CyclingView extends WatchUi.View {
         var stateTxt = "STRAP REQUIRED";
         var stateCol = Pal.HRM_DROP;
         if (strapOk) {
-            if (stState == CardioRespEngine.STAM_WALL) {
+            if (stState == DfaStaminaEngine.STAM_WALL) {
                 stateTxt = hasCapDrop ? ("REDLINE · CAP " + capPct.format("%d") + "%") : "REDLINE · WALL";
                 stateCol = Pal.HRM_DROP;
-            } else if (stState == CardioRespEngine.STAM_DRIFT) {
-                stateTxt = hasCapDrop ? ("HEAT DRIFT · CAP " + capPct.format("%d") + "%") : "HEAT · DRIFT";
+            } else if (stState == DfaStaminaEngine.STAM_DRIFT) {
+                stateTxt = hasCapDrop ? ("TEMPO · CAP " + capPct.format("%d") + "%") : "TEMPO · HEAVY";
                 stateCol = Pal.AMBER;
-            } else if (stState == CardioRespEngine.STAM_SURGE) {
+            } else if (stState == DfaStaminaEngine.STAM_SURGE) {
                 var sBase = (pe.powerSource() == CyclingPowerEngine.POWER_SRC_CLIMB_VP) ? "CLIMB SURGE" : "PACE SURGE";
                 stateTxt = hasCapDrop ? (sBase + " · CAP " + capPct.format("%d") + "%") : sBase;
                 stateCol = Pal.HRM_SEARCH;
-            } else if (stState == CardioRespEngine.STAM_CRUISE && stam != null) {
+            } else if (stState == DfaStaminaEngine.STAM_CRUISE && stam != null) {
                 if (capPct <= 90) {
                     stateTxt = "FUEL DRIFT · CAP " + capPct.format("%d") + "%";
                     stateCol = Pal.AMBER;
@@ -819,15 +830,15 @@ class CyclingView extends WatchUi.View {
                     stateTxt = "ALL-DAY CRUISE";
                     stateCol = Pal.HRM_OK;
                 }
-            } else if (stState == CardioRespEngine.STAM_NOISY) {
+            } else if (stState == DfaStaminaEngine.STAM_NOISY) {
                 stateTxt = "SIGNAL NOISY";
                 stateCol = Pal.HRM_SEARCH;
             } else {
                 var synced = ce.dfaWindowBeats();
-                if (synced >= CardioRespEngine.DFA_MIN_BEATS) {
-                    synced = CardioRespEngine.DFA_MIN_BEATS - 1;
+                if (synced >= DfaStaminaEngine.DFA_MIN_BEATS) {
+                    synced = DfaStaminaEngine.DFA_MIN_BEATS - 1;
                 }
-                stateTxt = "SYNC R-R · " + synced.format("%d") + "/60";
+                stateTxt = "SYNC R-R · " + synced.format("%d") + "/" + DfaStaminaEngine.DFA_MIN_BEATS.format("%d");
                 stateCol = Pal.SKY;
             }
         }
@@ -939,8 +950,8 @@ class CyclingView extends WatchUi.View {
                 if (fillW > capPx - 2) { fillW = capPx - 2; }
             }
         } else if (warmupBeats > 0) {
-            var wb = (warmupBeats >= CardioRespEngine.DFA_MIN_BEATS) ? (CardioRespEngine.DFA_MIN_BEATS - 1) : warmupBeats;
-            fillW = Fmt.round((wb.toFloat() / CardioRespEngine.DFA_MIN_BEATS.toFloat()) * innerW.toFloat());
+            var wb = (warmupBeats >= DfaStaminaEngine.DFA_MIN_BEATS) ? (DfaStaminaEngine.DFA_MIN_BEATS - 1) : warmupBeats;
+            fillW = Fmt.round((wb.toFloat() / DfaStaminaEngine.DFA_MIN_BEATS.toFloat()) * innerW.toFloat());
             if (fillW > capPx - 2) { fillW = capPx - 2; }
         }
         if (fillW > 0) {

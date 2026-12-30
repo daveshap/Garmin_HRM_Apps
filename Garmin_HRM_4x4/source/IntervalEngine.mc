@@ -58,7 +58,7 @@ class IntervalEngine {
     public static const RR_MIN_MS         = 260;  // 230.8 BPM ceiling
     public static const RR_MAX_MS         = 2200; // 27.3 BPM floor
     public static const RR_STALE_MS       = 3500; // Fast sprint responsiveness
-    public static const PEAK_WIN_SEC      = 15;   // 15-second sustained rolling ECG HRmax window (~45 beats)
+    public static const PEAK_WIN_SEC      = 5;    // 5-second sustained rolling ECG HRmax window (~15 beats)
 
     private static const GRADE_WIN        = 5;    // 5-second smoothed grade window (cuts V-turnaround lag 40%)
 
@@ -68,6 +68,7 @@ class IntervalEngine {
     private var mWorkLowBpm as Number = 158;     // 85% HRmax (Norwegian 4x4 target floor)
     private var mHillWorkLowBpm as Number = 148; // 80% HRmax (Hill Intervals HIIT / Z4 floor)
     private var mWorkHighBpm as Number = 175;    // 95% HRmax (Redline ceiling)
+    private var mWorkDriftHighBpm as Number = 179; // 97% HRmax (Rep 3-4 cardiac-drift audio alarm ceiling)
     private var mRestLowBpm as Number = 111;     // 60% HRmax (CERG 60-70% active recovery floor)
 
     // Gait / Running-stride telemetry (HRM 600 ANT+ walkingFlag + FR965 wrist cadence)
@@ -89,6 +90,7 @@ class IntervalEngine {
     private var mFrozenTotalSec as Number = 0;
     private var mReachedZoneThisRep as Boolean = false;
     private var mBelowWorkWarnActive as Boolean = false;
+    private var mPendingRelockChirp as Boolean = false;
     private var mHill80Reached as Boolean = false;
     private var mHillGoalReached as Boolean = false;
     private var mHillInZoneOnClimb as Boolean = false;
@@ -97,6 +99,7 @@ class IntervalEngine {
     private var mAboveTargetSec as Number = 0;
     private var mBelowWorkSec as Number = 0;
     private var mAboveHighSec as Number = 0;
+    private var mAboveDriftHighSec as Number = 0;
     private var mBelowRestSec as Number = 0;
     private var mTooHighActive as Boolean = false;
     private var mTooLowRestActive as Boolean = false;
@@ -105,6 +108,14 @@ class IntervalEngine {
     private var mLastHighAlertSec as Number? = null;
     private var mLastLockAudioSec as Number? = null;
     private var mNeedFitLap as Boolean = false;
+
+    // 60-Second Heart Rate Recovery (HRR60) across active 4x4 rest intervals
+    private var mRepEndPeakHr as Number = 0;
+    private var mRestStartPeakHr as Number = 0;
+    private var mRestElapsedSec as Number = 0;
+    private var mLastHrr60Bpm as Number? = null;
+    private var mBestHrr60Bpm as Number? = null;
+    private var mLiveRestDropBpm as Number? = null;
 
     // Auto-Hill Calibration & Barometric Kinematics state
     private var mCalState as Number = CAL_WARMUP;
@@ -127,6 +138,7 @@ class IntervalEngine {
     private var mDownhillEntrySec as Number = 0;
     private var mClimbStartAltM as Float = 0.0f;
     private var mClimbPeakAltM as Float = 0.0f;
+    private var mTopAnchorAltM as Float = 0.0f;
     private var mClimbPeakDistM as Float = 0.0f;
     private var mClimbSec as Number = 0;
     private var mPhaseHoldSec as Number = 0;
@@ -145,26 +157,10 @@ class IntervalEngine {
     private var mHr15Head as Number = 0;
     private var mSustainedPeakHr as Number = 0;
     private var mNewMaxHrObserved as Number? = null;
-    private var mRrDivergeSec as Number = 0;
 
-    // Anti-harmonic 3-layer Split-Beat + Asymmetric Filter + 3-Beat Median ECG R-R DSP
-    private var mRecentRr as Array<Number>;
-    private var mSortTmp as Array<Number>;
-    private var mRecentCount as Number = 0;
-    private var mRecentHead as Number = 0;
-    private var mPrevValidRr as Number? = null;
-    private var mConsecutiveRejects as Number = 0;
-    private var mLastRejectedRr as Number? = null;
-    private var mPendingShortRr as Number? = null;
-    private var mPendingShortAtMs as Number? = null;
-    private var mConsecutiveRecombines as Number = 0;
-    private var mMed3Rr as Array<Number>;
-    private var mMed3Count as Number = 0;
-    private var mMed3Head as Number = 0;
-    private var mLastRrAtMs as Number? = null;
+    // Shared anti-harmonic 3-layer Split-Beat ECG R-R Artifact Filter (fixes permanent 1/2x lock)
+    private var mRrFilter as RrArtifactFilter;
 
-    private var mInstBpm as Float? = null;
-    private var mDisplayBpm as Float? = null;
     private var mBpmSum as Float = 0.0f;
     private var mBpmCount as Number = 0;
 
@@ -172,9 +168,7 @@ class IntervalEngine {
         mAltHist = new Array<Float>[GRADE_WIN];
         mDistHist = new Array<Float>[GRADE_WIN];
         mHr15Buf = new Array<Number>[PEAK_WIN_SEC];
-        mRecentRr = new Array<Number>[5];
-        mSortTmp = new Array<Number>[5];
-        mMed3Rr = new Array<Number>[3];
+        mRrFilter = new RrArtifactFilter(0.24f, 0.24f, 850.0f);
         reset(MODE_4X4, 185);
     }
 
@@ -200,6 +194,7 @@ class IntervalEngine {
         mWorkLowBpm = workLowForMax(mMaxHr);
         mHillWorkLowBpm = hillWorkLowForMax(mMaxHr);
         mWorkHighBpm = workHighForMax(mMaxHr);
+        mWorkDriftHighBpm = (mMaxHr * 97) / 100;
         mRestLowBpm = restLowForMax(mMaxHr);
     }
 
@@ -215,15 +210,20 @@ class IntervalEngine {
         liveHr as Number?,
         workLowBpm as Number
     ) as Boolean {
+        // 1. Physiological override: steep uphill power-hiking or treadmill sprint already >= 85% HRmax
+        //    MUST trigger the interval clock even when ANT+ walkingFlag reports zero flight phase!
+        if (liveHr != null && (liveHr as Number) >= workLowBpm) {
+            return true;
+        }
         var spd = (speedMps != null) ? (speedMps as Float) : 0.0f;
-        // 1. Primary HRM 600 ANT+ RunningDynamics flight-phase boolean (false = running, true = walking)
+        // 2. Primary HRM 600 ANT+ RunningDynamics flight-phase boolean (false = running, true = walking)
         if (strapWalkingFlag != null) {
             if (!(strapWalkingFlag as Boolean)) {
                 return true;
             }
             return (spd >= 2.85f);
         }
-        // 2. Fallback (BLE Open Mode without ANT+ RD): FR965 wrist cadence + SatIQ GPS speed
+        // 3. Fallback (BLE Open Mode without ANT+ RD): FR965 wrist cadence + SatIQ GPS speed
         var cad = (cadenceSpm != null) ? (cadenceSpm as Number) : 0;
         if (cad >= 146 && (spd >= 1.45f || speedMps == null)) {
             return true;
@@ -232,10 +232,6 @@ class IntervalEngine {
             return true;
         }
         if (spd >= 2.25f) {
-            return true;
-        }
-        // 3. Indoor / stationary safety fallback: already at >= 85% HRmax target
-        if (liveHr != null && (liveHr as Number) >= workLowBpm) {
             return true;
         }
         return false;
@@ -252,13 +248,6 @@ class IntervalEngine {
         for (var p = 0; p < PEAK_WIN_SEC; p++) {
             mHr15Buf[p] = 0;
         }
-        for (var h = 0; h < 3; h++) {
-            mMed3Rr[h] = 0;
-        }
-        for (var r = 0; r < 5; r++) {
-            mRecentRr[r] = 0;
-            mSortTmp[r] = 0;
-        }
 
         mState = ST_WAIT_STRIDE;
         mRep = 1;
@@ -271,6 +260,7 @@ class IntervalEngine {
         mFrozenTotalSec = 0;
         mReachedZoneThisRep = false;
         mBelowWorkWarnActive = false;
+        mPendingRelockChirp = false;
         mHill80Reached = false;
         mHillGoalReached = false;
         mHillInZoneOnClimb = false;
@@ -284,6 +274,7 @@ class IntervalEngine {
         mAboveTargetSec = 0;
         mBelowWorkSec = 0;
         mAboveHighSec = 0;
+        mAboveDriftHighSec = 0;
         mBelowRestSec = 0;
         mTooHighActive = false;
         mTooLowRestActive = false;
@@ -292,6 +283,13 @@ class IntervalEngine {
         mLastHighAlertSec = null;
         mLastLockAudioSec = null;
         mNeedFitLap = false;
+
+        mRepEndPeakHr = 0;
+        mRestStartPeakHr = 0;
+        mRestElapsedSec = 0;
+        mLastHrr60Bpm = null;
+        mBestHrr60Bpm = null;
+        mLiveRestDropBpm = null;
 
         mCalState = CAL_BOTTOM;
         mHistCount = 0;
@@ -311,6 +309,7 @@ class IntervalEngine {
         mDownhillEntrySec = 0;
         mClimbStartAltM = 0.0f;
         mClimbPeakAltM = 0.0f;
+        mTopAnchorAltM = 0.0f;
         mClimbPeakDistM = 0.0f;
         mClimbSec = 0;
         mPhaseHoldSec = 0;
@@ -327,7 +326,6 @@ class IntervalEngine {
         mHr15Head = 0;
         mSustainedPeakHr = 0;
         mNewMaxHrObserved = null;
-        mRrDivergeSec = 0;
 
         clearRrState();
         mBpmSum = 0.0f;
@@ -335,20 +333,7 @@ class IntervalEngine {
     }
 
     public function clearRrState() as Void {
-        mRecentCount = 0;
-        mRecentHead = 0;
-        mPrevValidRr = null;
-        mConsecutiveRejects = 0;
-        mLastRejectedRr = null;
-        mPendingShortRr = null;
-        mPendingShortAtMs = null;
-        mConsecutiveRecombines = 0;
-        mMed3Count = 0;
-        mMed3Head = 0;
-        mLastRrAtMs = null;
-        mInstBpm = null;
-        mDisplayBpm = null;
-        mRrDivergeSec = 0;
+        mRrFilter.reset();
     }
 
     // Called on Pause: purges stale HR/R-R/altitude buffers so resume never injects pre-pause telemetry.
@@ -363,10 +348,12 @@ class IntervalEngine {
         mAboveTargetSec = 0;
         mBelowWorkSec = 0;
         mAboveHighSec = 0;
+        mAboveDriftHighSec = 0;
         mBelowRestSec = 0;
         mStrideConfirmSec = 0;
         mNonRunRampSec = 0;
         mBelowWorkWarnActive = false;
+        mPendingRelockChirp = false;
         mTooHighActive = false;
         mTooLowRestActive = false;
         mLastLowAlertSec = null;
@@ -401,117 +388,19 @@ class IntervalEngine {
         }
     }
 
-    // --- Anti-Harmonic 3-Layer R-R Artifact Filter ---
+    // --- Shared Anti-Harmonic 3-Layer R-R Artifact Filter (RrArtifactFilter) ---
 
     public function onRrIntervals(intervalsMs as Array<Number>, nowMs as Number) as Void {
         if (intervalsMs.size() == 0) {
             return;
         }
-        if (mLastRrAtMs != null && Fmt.elapsedMs(nowMs, mLastRrAtMs) > RR_STALE_MS) {
+        if (mRrFilter.lastAcceptedAtMs() != null && !mRrFilter.hasFreshStream(nowMs, RR_STALE_MS)) {
             clearRrState();
         }
         for (var i = 0; i < intervalsMs.size(); i++) {
             if (intervalsMs[i] instanceof Number) {
-                processSingleRr(intervalsMs[i] as Number, nowMs);
+                mRrFilter.ingest(intervalsMs[i] as Number, nowMs);
             }
-        }
-    }
-
-    private function processSingleRr(rawRr as Number, nowMs as Number) as Void {
-        var rr = rawRr;
-        if (rr < 140 || rr > RR_MAX_MS) {
-            mPendingShortRr = null;
-            mPendingShortAtMs = null;
-            return;
-        }
-
-        // Layer 1: Anti-Harmonic Split-Beat Recombiner
-        //   - Enabled ONLY once 3+ anchor beats exist (never off Beat 0!)
-        //   - Hard-capped at <= 2 consecutive recombinations so real rapid 180-210 BPM beats can NEVER lock at 1/2x HR!
-        var anchor = (mRecentCount >= 3) ? medianOfRecentRr() : 0;
-        var hasAnchor = (anchor > 0);
-        var streamLive = (mLastRrAtMs != null && Fmt.elapsedMs(nowMs, mLastRrAtMs) <= 3500);
-
-        var canRecombine = (rr < RR_MIN_MS) || (mConsecutiveRecombines < 3);
-        if (mPendingShortRr != null) {
-            if (!hasAnchor || mPendingShortAtMs == null || Fmt.elapsedMs(nowMs, mPendingShortAtMs) > 1600) {
-                mPendingShortRr = null;
-                mPendingShortAtMs = null;
-            } else {
-                var wasSubMin = ((mPendingShortRr as Number) < RR_MIN_MS);
-                var sumRr = (mPendingShortRr as Number) + rr;
-                var ancF = anchor.toFloat();
-                if (sumRr.toFloat() < ancF * 0.74f) {
-                    mPendingShortRr = sumRr;
-                    return;
-                }
-                mPendingShortRr = null;
-                mPendingShortAtMs = null;
-                if (sumRr.toFloat() >= ancF * 0.74f && sumRr.toFloat() <= ancF * 1.34f && (wasSubMin || mConsecutiveRecombines < 3)) {
-                    rr = sumRr;
-                    if (!wasSubMin) {
-                        mConsecutiveRecombines += 1;
-                    }
-                } else if (rr < RR_MIN_MS) {
-                    return;
-                }
-            }
-        } else if (streamLive && hasAnchor && canRecombine && rr.toFloat() < anchor.toFloat() * 0.74f) {
-            mPendingShortRr = rr;
-            mPendingShortAtMs = nowMs;
-            return;
-        } else {
-            mConsecutiveRecombines = 0;
-        }
-
-        if (rr < RR_MIN_MS || rr > RR_MAX_MS) {
-            return;
-        }
-
-        // Layer 2: Asymmetric physiological step/median filter + strict 4-beat consistent re-anchor
-        if (!passesMedianArtifactFilter(rr, anchor)) {
-            if (mLastRejectedRr != null) {
-                var lastRejF = (mLastRejectedRr as Number).toFloat();
-                var rejDiff = (rr - (mLastRejectedRr as Number)).abs().toFloat();
-                if ((rejDiff / lastRejF) <= 0.15f) {
-                    mConsecutiveRejects += 1;
-                } else {
-                    mConsecutiveRejects = 1;
-                }
-            } else {
-                mConsecutiveRejects = 1;
-            }
-            mLastRejectedRr = rr;
-            if (mConsecutiveRejects < 4) {
-                return;
-            }
-            // Confirmed real rate shift: cleanly re-anchor without old IIR drag
-            mRecentCount = 0;
-            mRecentHead = 0;
-            mMed3Count = 0;
-            mMed3Head = 0;
-            mPrevValidRr = null;
-            mDisplayBpm = null;
-            mConsecutiveRecombines = 0;
-        }
-        mConsecutiveRejects = 0;
-        mLastRejectedRr = null;
-
-        pushRecentRr(rr);
-        var med3Rr = pushAndGetMedian3Rr(rr);
-        mLastRrAtMs = nowMs;
-        mPrevValidRr = rr;
-
-        var bpm = 60000.0f / rr.toFloat();
-        var med3Bpm = 60000.0f / med3Rr.toFloat();
-        mInstBpm = bpm;
-        // Time-normalized IIR (~1.4s time constant regardless of 60 vs 200 BPM beat rate!)
-        var dtSec = Fmt.clampFloat(rr.toFloat() / 1000.0f, 0.25f, 1.5f);
-        var alpha = Fmt.clampFloat(dtSec / (dtSec + 0.85f), 0.18f, 0.60f);
-        if (mDisplayBpm == null) {
-            mDisplayBpm = med3Bpm;
-        } else {
-            mDisplayBpm = alpha * med3Bpm + (1.0f - alpha) * (mDisplayBpm as Float);
         }
     }
 
@@ -528,19 +417,10 @@ class IntervalEngine {
         nowMs as Number
     ) as Number {
         // Expire stale R-R & cross-check R-R against trusted strap HR to make harmonic locks impossible
-        if (mLastRrAtMs != null && Fmt.elapsedMs(nowMs, mLastRrAtMs) > RR_STALE_MS) {
+        if (mRrFilter.lastAcceptedAtMs() != null && !mRrFilter.hasFreshStream(nowMs, RR_STALE_MS)) {
             clearRrState();
-        } else if (mDisplayBpm != null && strapRefHr != null && (strapRefHr as Number) > 0) {
-            var refF = (strapRefHr as Number).toFloat();
-            var diffPct = ((mDisplayBpm as Float) - refF).abs() / refF;
-            if (diffPct > 0.25f) {
-                mRrDivergeSec += 1;
-                if (mRrDivergeSec >= 3) {
-                    clearRrState();
-                }
-            } else {
-                mRrDivergeSec = 0;
-            }
+        } else {
+            mRrFilter.crossCheckStrapBpm(strapRefHr, nowMs);
         }
 
         // Strict consecutive 15-second sustained rolling mean HR (ONLY from trusted external HRM 600!)
@@ -604,7 +484,10 @@ class IntervalEngine {
                     mAboveTargetSec = 0;
                     mBelowWorkSec = 0;
                     mAboveHighSec = 0;
+                    mAboveDriftHighSec = 0;
+                    mRepEndPeakHr = 0;
                     mBelowWorkWarnActive = false;
+                    mPendingRelockChirp = false;
                     mTooHighActive = false;
                     mLastLowAlertSec = null;
                     mLastHighAlertSec = null;
@@ -630,6 +513,7 @@ class IntervalEngine {
                 mAboveTargetSec = 0;
                 mBelowWorkSec = 0;
                 mAboveHighSec = 0;
+                mAboveDriftHighSec = 0;
                 mTooHighActive = false;
                 mFrozenTotalSec += 1;
                 return IntervalAudio.CUE_NONE;
@@ -637,6 +521,9 @@ class IntervalEngine {
 
             var hrNow = validHr as Number;
             mWorkRemSec -= 1;
+            if (mWorkRemSec <= 15 && hrNow > mRepEndPeakHr) {
+                mRepEndPeakHr = hrNow;
+            }
 
             var wantLockChirp = false;
             var wantTooLowCue = false;
@@ -646,20 +533,21 @@ class IntervalEngine {
                 mTotalZoneWorkSec += 1;
                 mBelowWorkSec = 0;
                 mNonRunRampSec = 0;
-                var wasWarnedLow = mBelowWorkWarnActive;
                 mBelowWorkWarnActive = false;
 
                 if (!mReachedZoneThisRep) {
                     mAboveTargetSec += 1;
                     if (mAboveTargetSec >= 2) {
                         mReachedZoneThisRep = true;
+                        mPendingRelockChirp = false;
                         mAboveTargetSec = 0;
                         mLastLockAudioSec = totalActiveSec;
                         wantLockChirp = true;
                     }
-                } else if (wasWarnedLow) {
+                } else if (mPendingRelockChirp) {
                     mAboveTargetSec += 1;
                     if (mAboveTargetSec >= 2) {
+                        mPendingRelockChirp = false;
                         mAboveTargetSec = 0;
                         if (mLastLockAudioSec == null || (totalActiveSec - (mLastLockAudioSec as Number)) >= 8) {
                             mLastLockAudioSec = totalActiveSec;
@@ -670,6 +558,7 @@ class IntervalEngine {
             } else {
                 mAboveTargetSec = 0;
                 mAboveHighSec = 0;
+                mAboveDriftHighSec = 0;
                 mTooHighActive = false;
 
                 var elapsedInRep = WORK_DURATION_SEC - mWorkRemSec;
@@ -679,6 +568,7 @@ class IntervalEngine {
                     var deepDrop = (hrNow <= (mWorkLowBpm - 3));
                     if (mBelowWorkSec >= 3 || (deepDrop && mBelowWorkSec >= 2)) {
                         mBelowWorkWarnActive = true;
+                        mPendingRelockChirp = true;
                         if (mLastLowAlertSec == null || (totalActiveSec - (mLastLowAlertSec as Number)) >= 10) {
                             wantTooLowCue = true;
                         }
@@ -692,6 +582,7 @@ class IntervalEngine {
                     }
                     if (elapsedInRep > WORK_RAMP_GRACE_SEC || mNonRunRampSec >= 4) {
                         mBelowWorkWarnActive = true;
+                        mPendingRelockChirp = true;
                         if (mLastLowAlertSec == null || (totalActiveSec - (mLastLowAlertSec as Number)) >= 12) {
                             wantTooLowCue = true;
                         }
@@ -702,21 +593,31 @@ class IntervalEngine {
             if (mWorkRemSec <= 0) {
                 mWorkRemSec = 0;
                 mCompletedReps = mRep;
-                enterRestState();
+                enterRestState((mRepEndPeakHr > 0) ? mRepEndPeakHr : hrNow);
                 return IntervalAudio.CUE_REST_START;
             }
 
+            // Visual high-HR warning at >95%; Rep 3-4 tolerate natural cardiac drift up to 97% (8s audio gate)
             if (hrNow > mWorkHighBpm) {
                 mAboveHighSec += 1;
                 if (mAboveHighSec >= 3) {
                     mTooHighActive = true;
-                    if (mLastHighAlertSec == null || (totalActiveSec - (mLastHighAlertSec as Number)) >= 10) {
+                    if (mRep <= 2 && (mLastHighAlertSec == null || (totalActiveSec - (mLastHighAlertSec as Number)) >= 10)) {
                         wantTooHighCue = true;
                     }
                 }
             } else {
                 mAboveHighSec = 0;
                 mTooHighActive = false;
+            }
+
+            if (mRep >= 3 && hrNow > mWorkDriftHighBpm) {
+                mAboveDriftHighSec += 1;
+                if (mAboveDriftHighSec >= 8 && (mLastHighAlertSec == null || (totalActiveSec - (mLastHighAlertSec as Number)) >= 12)) {
+                    wantTooHighCue = true;
+                }
+            } else {
+                mAboveDriftHighSec = 0;
             }
 
             if (mWorkRemSec <= 5) {
@@ -762,14 +663,26 @@ class IntervalEngine {
             if (mWorkRemSec <= 0) {
                 mWorkRemSec = 0;
                 mCompletedReps = mRep;
-                enterRestState();
+                enterRestState((mRepEndPeakHr > 0) ? mRepEndPeakHr : hrRes);
                 return IntervalAudio.CUE_REST_START;
             }
             return IntervalAudio.CUE_NONE;
         }
 
-        // 4. ST_REST: 3:00 active recovery (CERG 60-70% HRmax; warns < 60% on Reps 1-3, free cooldown on Rep 4)
+        // 4. ST_REST: 3:00 active recovery (CERG 60-70% HRmax; tracks clinical HRR60 at 60s of recovery)
         mRestRemSec -= 1;
+        mRestElapsedSec += 1;
+        if (validHr != null && mRestStartPeakHr > 0) {
+            var dropNow = mRestStartPeakHr - (validHr as Number);
+            if (dropNow < 0) { dropNow = 0; }
+            mLiveRestDropBpm = dropNow;
+            if (mRestElapsedSec == 60) {
+                mLastHrr60Bpm = dropNow;
+                if (mBestHrr60Bpm == null || dropNow > (mBestHrr60Bpm as Number)) {
+                    mBestHrr60Bpm = dropNow;
+                }
+            }
+        }
         if (mRestRemSec <= 0) {
             mRestRemSec = 0;
             mTooLowRestActive = false;
@@ -786,9 +699,11 @@ class IntervalEngine {
             mWorkRemSec = WORK_DURATION_SEC;
             mReachedZoneThisRep = false;
             mBelowWorkWarnActive = false;
+            mPendingRelockChirp = false;
             mAboveTargetSec = 0;
             mBelowWorkSec = 0;
             mNonRunRampSec = 0;
+            mRepEndPeakHr = 0;
             mStrideConfirmSec = (validHr != null && isRunningStride) ? 1 : 0;
             mState = ST_WAIT_STRIDE;
             mNeedFitLap = true;
@@ -824,14 +739,19 @@ class IntervalEngine {
         return IntervalAudio.CUE_NONE;
     }
 
-    private function enterRestState() as Void {
+    private function enterRestState(cessationPeakHr as Number) as Void {
         mState = ST_REST;
         mRestRemSec = REST_DURATION_SEC;
+        mRestStartPeakHr = cessationPeakHr;
+        mRestElapsedSec = 0;
+        mLiveRestDropBpm = null;
         mBelowRestSec = 0;
         mTooLowRestActive = false;
         mTooHighActive = false;
         mBelowWorkWarnActive = false;
+        mPendingRelockChirp = false;
         mAboveHighSec = 0;
+        mAboveDriftHighSec = 0;
         mBelowWorkSec = 0;
         mAboveTargetSec = 0;
         mStrideConfirmSec = 0;
@@ -866,6 +786,7 @@ class IntervalEngine {
                 if (mValleyAltM != null) { mValleyAltM = (mValleyAltM as Float) + step; }
                 mClimbStartAltM += step;
                 mClimbPeakAltM += step;
+                mTopAnchorAltM += step;
                 return 0.0f;
             }
             step1s = step;
@@ -1086,6 +1007,7 @@ class IntervalEngine {
             if (mPhaseHoldSec >= 3) {
                 // Reached rounded crest / summit plateau -> AT THE TOP (stays here until descending!)
                 mCalState = CAL_TOP;
+                mTopAnchorAltM = alt;
                 if (mShortGradePct.abs() < 1.8f) {
                     mLiveGradePct = mShortGradePct;
                 }
@@ -1101,8 +1023,9 @@ class IntervalEngine {
         // ---------------- PHASE 2: AT THE TOP ----------------
         if (mCalState == CAL_TOP) {
             mPhaseHoldSec += 1;
-            var diffTop = alt - mClimbPeakAltM;
-            if (diffTop > 0.0f && diffTop < 0.85f) {
+            // Measure re-climb against FIXED mTopAnchorAltM (never ratchets on gentle 0.15..0.50 m/s steps!)
+            var diffTop = alt - mTopAnchorAltM;
+            if (alt > mClimbPeakAltM) {
                 mClimbPeakAltM = alt;
                 mClimbPeakDistM = dist;
             }
@@ -1142,7 +1065,7 @@ class IntervalEngine {
                         return cue;
                     }
                     // Wide ridge plateau (>= 12s flat) followed by a distinct second hill climb
-                    mValleyAltM = mClimbPeakAltM;
+                    mValleyAltM = mTopAnchorAltM;
                     mValleyDistM = mClimbPeakDistM;
                     return beginNewAscent(alt, dist, 3, cue);
                 }
@@ -1354,7 +1277,8 @@ class IntervalEngine {
             return terrainCue;
         }
 
-        if (mWarmedAbove60 && hrNow < mRestLowBpm) {
+        // Descent grace: never nag < 60% "JOG UP" while actively descending a hill!
+        if (mWarmedAbove60 && hrNow < mRestLowBpm && mCalState != CAL_DESCENDING) {
             mAboveTargetSec = 0;
             mBelowRestSec += 1;
             if (mBelowRestSec >= 4) {
@@ -1419,65 +1343,6 @@ class IntervalEngine {
         return Fmt.round(mHr15Sum.toFloat() / PEAK_WIN_SEC.toFloat());
     }
 
-    private function passesMedianArtifactFilter(rr as Number, medAnchor as Number) as Boolean {
-        var rrF = rr.toFloat();
-        if (mPrevValidRr != null) {
-            var prevF = (mPrevValidRr as Number).toFloat();
-            if (rrF < prevF * 0.74f || rrF > prevF * 1.42f) {
-                return false;
-            }
-        }
-        if (medAnchor <= 0) {
-            return true;
-        }
-        var medF = medAnchor.toFloat();
-        return (rrF >= medF * 0.66f) && (rrF <= medF * 1.58f);
-    }
-
-    // Zero-allocation in-place median using pre-allocated mSortTmp[5]
-    private function medianOfRecentRr() as Number {
-        var n = mRecentCount;
-        if (n <= 0) { return 0; }
-        for (var i = 0; i < n; i++) {
-            mSortTmp[i] = mRecentRr[i];
-        }
-        for (var a = 1; a < n; a++) {
-            var key = mSortTmp[a];
-            var b = a - 1;
-            while (b >= 0 && mSortTmp[b] > key) {
-                mSortTmp[b + 1] = mSortTmp[b];
-                b -= 1;
-            }
-            mSortTmp[b + 1] = key;
-        }
-        return mSortTmp[n / 2];
-    }
-
-    private function pushRecentRr(rr as Number) as Void {
-        mRecentRr[mRecentHead] = rr;
-        mRecentHead = (mRecentHead + 1) % 5;
-        if (mRecentCount < 5) {
-            mRecentCount += 1;
-        }
-    }
-
-    private function pushAndGetMedian3Rr(rr as Number) as Number {
-        mMed3Rr[mMed3Head] = rr;
-        mMed3Head = (mMed3Head + 1) % 3;
-        if (mMed3Count < 3) {
-            mMed3Count += 1;
-        }
-        if (mMed3Count == 1) { return mMed3Rr[0]; }
-        if (mMed3Count == 2) { return (mMed3Rr[0] + mMed3Rr[1]) / 2; }
-        var a = mMed3Rr[0];
-        var b = mMed3Rr[1];
-        var c = mMed3Rr[2];
-        if (a > b) { var t1 = a; a = b; b = t1; }
-        if (b > c) { var t2 = b; b = c; c = t2; }
-        if (a > b) { var t3 = a; a = b; b = t3; }
-        return b;
-    }
-
     // --- Public Readouts ---
 
     public function consumeFitLapNeeded() as Boolean {
@@ -1487,19 +1352,15 @@ class IntervalEngine {
     }
 
     public function hasFreshRrStream(nowMs as Number) as Boolean {
-        return mLastRrAtMs != null && Fmt.elapsedMs(nowMs, mLastRrAtMs) <= RR_STALE_MS;
+        return mRrFilter.hasFreshStream(nowMs, RR_STALE_MS);
     }
 
     public function instantaneousBpm(nowMs as Number) as Number? {
         if (!hasFreshRrStream(nowMs)) {
-            mInstBpm = null;
-            mDisplayBpm = null;
             return null;
         }
-        if (mDisplayBpm != null) {
-            return Fmt.round(mDisplayBpm as Float);
-        }
-        return (mInstBpm != null) ? Fmt.round(mInstBpm as Float) : null;
+        var bpm = mRrFilter.smoothedBpm();
+        return (bpm != null) ? Fmt.round(bpm as Float) : null;
     }
 
     public function mode() as Number { return mMode; }
@@ -1539,6 +1400,10 @@ class IntervalEngine {
     public function validClimbs() as Number { return mValidClimbs; }
     public function attemptedClimbs() as Number { return mAttemptedClimbs; }
     public function totalAscentFeet() as Number { return Fmt.round(mTotalAscentM * 3.28084f); }
+    public function lastHrr60Bpm() as Number? { return mLastHrr60Bpm; }
+    public function bestHrr60Bpm() as Number? { return mBestHrr60Bpm; }
+    public function liveRestHrDropBpm() as Number? { return mLiveRestDropBpm; }
+    public function restElapsedSec() as Number { return mRestElapsedSec; }
 
     public function sustainedPeakHr() as Number? {
         return (mSustainedPeakHr > 0) ? mSustainedPeakHr : null;

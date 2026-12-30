@@ -3,24 +3,23 @@ import Toybox.Test;
 
 (:test)
 function textbookRmssdRejectsSpikesPreservesHighVagalSwingsAndExpiresCleanly(logger as Test.Logger) as Boolean {
-    var ce = new CardioRespEngine();
+    var ce = new DfaStaminaEngine();
 
     // 1. Wrist optical intervals MUST be strictly quarantined when strapConnected == false
     ce.onSystemRrIntervals([800, 820, 790, 810, 800, 785], false, 1000);
     Test.assertEqual(ce.cleanBeatCount(), 0);
     Test.assert(ce.hrvRmssd() == null);
 
-    // 2. Feed 6 clean beats alternating by +/- 180 ms around 1000 ms (910, 1090, 910, 1090, 910, 1090):
-    //    - Within 24% of 1000 ms median (|90| <= 240), consecutive delta = 180 ms.
-    //    - Proves high-vagal resting beat swings (> 150 ms) are NOT artificially truncated
-    //      and exact textbook sqrt(mean(d^2)) == 180 ms is returned with zero IIR lag fudge!
+    // 2. Feed 6 clean beats alternating by +/- 180 ms around 1000 ms (910, 1090, ...):
+    //    - Within 24% of 1000 ms median, consecutive delta = 180 ms.
+    //    - Exact textbook sqrt(mean(d^2)) == 180 ms with zero IIR lag fudge!
     var tMs = 2000;
     for (var i = 0; i < 6; i++) {
         var rr = (i % 2 == 0) ? 910 : 1090;
         tMs += rr;
         ce.ingestRawRr(rr, tMs);
     }
-    ce.onSecondTick(tMs, true, true, 60, 14, 0, null, 0.0f);
+    ce.onSecondTick(tMs, true, true, 60, 14);
     Test.assertEqual(ce.cleanBeatCount(), 6);
     Test.assertEqual(ce.hrvRmssd(), 180);
 
@@ -30,14 +29,14 @@ function textbookRmssdRejectsSpikesPreservesHighVagalSwingsAndExpiresCleanly(log
     Test.assertEqual(ce.cleanBeatCount(), 6);
 
     // 4. Cross-packet split beat [500] + [500] (~1000 ms cardiac cycle double-triggered by T-wave)
-    //    MUST recombine cleanly into 1000 ms instead of spiking or breaking consecutive pairs!
+    //    MUST recombine cleanly into 1000 ms!
     ce.ingestRawRr(500, tMs + 2150);
     Test.assertEqual(ce.cleanBeatCount(), 6);
     ce.ingestRawRr(500, tMs + 2650);
     Test.assertEqual(ce.cleanBeatCount(), 7);
 
     // 5. Stale R-R stream (> 10,000 ms without new beats) MUST expire to null ("--")
-    ce.onSecondTick(tMs + 14000, true, true, 62, 14, 0, null, 0.0f);
+    ce.onSecondTick(tMs + 14000, true, true, 62, 14);
     Test.assert(ce.hrvRmssd() == null);
 
     return true;
@@ -45,7 +44,7 @@ function textbookRmssdRejectsSpikesPreservesHighVagalSwingsAndExpiresCleanly(log
 
 (:test)
 function respirationUsesPureNativeFirstbeatWithoutSyntheticRsaFallback(logger as Test.Logger) as Boolean {
-    var ce = new CardioRespEngine();
+    var ce = new DfaStaminaEngine();
 
     // Feed rhythmic R-R beats with sysRespBrpm = null:
     // MUST return null ("--"), NEVER a synthetic home-rolled RSA zero-crossing guess!
@@ -55,22 +54,16 @@ function respirationUsesPureNativeFirstbeatWithoutSyntheticRsaFallback(logger as
         tMs += rr;
         ce.ingestRawRr(rr, tMs);
     }
-    ce.onSecondTick(tMs, true, true, 80, null, 108, 0.0f, 1.3f);
+    ce.onSecondTick(tMs, true, true, 80, null);
     Test.assert(ce.breathingRateBrpm() == null);
-    Test.assertEqual(ce.stepsPerBreathLabel().equals("--"), true);
 
     // When Garmin's native Firstbeat chest-strap respirationRate provides 24 br/min:
-    // MUST pass through exact 24 br/min unmodified, and compute exact 108 / 24 = 4.5 steps/breath!
-    ce.onSecondTick(tMs + 1000, true, true, 80, 24, 108, 0.0f, 1.3f);
+    // MUST pass through exact 24 br/min unmodified!
+    ce.onSecondTick(tMs + 1000, true, true, 80, 24);
     Test.assertEqual(ce.breathingRateBrpm(), 24);
-    Test.assertEqual(ce.stepsPerBreathLabel().equals("4.5"), true);
-
-    // When cadence is 0 / null, stepsPerBreathLabel MUST return "--" (never "REST" or "SYNC" guesswork)
-    ce.onSecondTick(tMs + 2000, true, true, 80, 24, 0, null, 0.0f);
-    Test.assertEqual(ce.stepsPerBreathLabel().equals("--"), true);
 
     // When strap disconnects, both breathingRateBrpm and hrvRmssd MUST return null ("--")
-    ce.onSecondTick(tMs + 3000, true, false, 82, 24, 108, 0.0f, 1.3f);
+    ce.onSecondTick(tMs + 3000, true, false, 82, 24);
     Test.assert(ce.breathingRateBrpm() == null);
     Test.assert(ce.hrvRmssd() == null);
 
@@ -78,94 +71,27 @@ function respirationUsesPureNativeFirstbeatWithoutSyntheticRsaFallback(logger as
 }
 
 (:test)
-function hillImpactRequiresMeasuredFlatCalibrationWithZeroFakeSeeds(logger as Test.Logger) as Boolean {
-    var ce = new CardioRespEngine();
-    ce.resetForNewWorkout();
-
-    // 1. At workout start (and even if immediately climbing a +12% hill with zero flat walking!):
-    //    Flat baselines and deltas MUST remain strictly null ("--"), NEVER seeded to 106 bpm / 18 br / 32 ms!
-    Test.assertEqual(ce.hasFlatBaseline(), false);
-    Test.assert(ce.flatBaselineHr() == null);
-    Test.assert(ce.flatBaselineBrpm() == null);
-    Test.assert(ce.flatBaselineRmssd() == null);
-
-    var nowMs = 10000;
-    for (var u = 0; u < 20; u++) {
-        nowMs += 500;
-        ce.ingestRawRr(440, nowMs);
-        nowMs += 500;
-        ce.ingestRawRr(450, nowMs);
-        ce.onSecondTick(nowMs, true, true, 136, 30, 112, 12.0f, 1.1f);
-    }
-    Test.assertEqual(ce.hasFlatBaseline(), false);
-    Test.assert(ce.hrDeltaFromFlat() == null);
-    Test.assert(ce.brDeltaFromFlat() == null);
-    Test.assert(ce.hrvPctChangeFromFlat() == null);
-
-    // 1b. False-flat +2.2% incline (> 1.5%) MUST NOT pollute the flat-walking baseline!
-    for (var ff = 0; ff < 16; ff++) {
-        nowMs += 1000;
-        ce.onSecondTick(nowMs, true, true, 122, 24, 110, 2.2f, 1.30f);
-    }
-    Test.assertEqual(ce.hasFlatBaseline(), false);
-
-    // 2. Now walk 16 seconds on measured flat terrain (grade +0.5%, speed 1.35 m/s, HR 108, BR 18, rMSSD 36 ms):
-    for (var f = 0; f < 16; f++) {
-        nowMs += 500;
-        ce.ingestRawRr(537, nowMs);
-        nowMs += 500;
-        ce.ingestRawRr(573, nowMs); // |573 - 537| = 36 ms
-        ce.onSecondTick(nowMs, true, true, 108, 18, 108, 0.5f, 1.35f);
-    }
-
-    Test.assertEqual(ce.hasFlatBaseline(), true);
-    Test.assertEqual(ce.flatBaselineHr(), 108);
-    Test.assertEqual(ce.flatBaselineBrpm(), 18);
-    Test.assert(ce.flatBaselineRmssd() != null);
-
-    // 3. Climb +14% grade at HR 140, BR 31, rMSSD 10 ms -> exact measured deltas vs this session's flat walk!
-    for (var c = 0; c < 15; c++) {
-        nowMs += 500;
-        ce.ingestRawRr(424, nowMs);
-        nowMs += 500;
-        ce.ingestRawRr(434, nowMs); // |434 - 424| = 10 ms
-        ce.onSecondTick(nowMs, true, true, 140, 31, 114, 14.0f, 1.05f);
-    }
-
-    Test.assertEqual(ce.hrDeltaFromFlat(), 32);
-    Test.assertEqual(ce.brDeltaFromFlat(), 13);
-    var hrvPct = ce.hrvPctChangeFromFlat();
-    Test.assert(hrvPct != null);
-    Test.assertEqual((hrvPct as Number) <= -45, true);
-    Test.assertEqual(ce.hrSignedDeviation() > 0.50f, true);
-    Test.assertEqual(ce.brSignedDeviation() > 0.40f, true);
-    Test.assertEqual(ce.hrvSignedDeviation() < -0.45f, true);
-
-    return true;
-}
-
-(:test)
 function dfaAlpha1AndStaminaFusionTrackCruiseSurgeRampAndWallAccurately(logger as Test.Logger) as Boolean {
-    var ce = new CardioRespEngine();
+    var ce = new DfaStaminaEngine();
     ce.resetForNewWorkout();
 
-    // 1. Before 60 clean beats: dfaAlpha1, strainPct, and staminaPct MUST remain strictly null (STAM_SYNCING)
+    // 1. Before DFA_MIN_BEATS (90) beats: dfaAlpha1, strainPct, and staminaPct MUST remain strictly null (STAM_SYNCING)
     var nowMs = 5000;
-    for (var w = 0; w < 30; w++) {
+    for (var w = 0; w < 50; w++) {
         nowMs += 750;
         ce.ingestRawRr(750 + ((w % 2 == 0) ? 14 : -14), nowMs);
     }
-    ce.onSecondTick(nowMs, true, true, 80, 19, 108, 0.0f, 1.3f);
+    ce.onSecondTick(nowMs, true, true, 80, 19);
     Test.assert(ce.dfaAlpha1() == null);
     Test.assert(ce.staminaPct() == null);
-    Test.assertEqual(ce.staminaState(), CardioRespEngine.STAM_SYNCING);
+    Test.assertEqual(ce.staminaState(), DfaStaminaEngine.STAM_SYNCING);
 
-    // 2. Aerobic Cruise: feed 120 correlated AR(1) beats (alpha1 >= 0.85) + calm 19 br/min breathing
+    // 2. Aerobic Cruise: feed 130 correlated AR(1) beats (alpha1 >= 0.85) + calm 19 br/min breathing
     ce.resetForNewWorkout();
     nowMs = 10000;
     var seed = 13579;
     var arState = 0.0f;
-    for (var i = 0; i < 120; i++) {
+    for (var i = 0; i < 130; i++) {
         seed = ((seed * 1103515245) + 12345) & 0x7FFFFFFF;
         var noise = (((seed % 1000).toFloat() / 500.0f) - 1.0f) * 24.0f;
         arState = 0.68f * arState + noise;
@@ -175,7 +101,7 @@ function dfaAlpha1AndStaminaFusionTrackCruiseSurgeRampAndWallAccurately(logger a
     }
     for (var t = 0; t < 6; t++) {
         nowMs += 1000;
-        ce.onSecondTick(nowMs, true, true, 84, 19, 106, 0.0f, 1.35f);
+        ce.onSecondTick(nowMs, true, true, 84, 19);
     }
     var a1Cruise = ce.dfaAlpha1();
     Test.assert(a1Cruise != null);
@@ -183,7 +109,7 @@ function dfaAlpha1AndStaminaFusionTrackCruiseSurgeRampAndWallAccurately(logger a
     var stamCruise = ce.staminaPct();
     Test.assert(stamCruise != null);
     Test.assertEqual((stamCruise as Number) >= 70, true);
-    Test.assertEqual(ce.staminaState(), CardioRespEngine.STAM_CRUISE);
+    Test.assertEqual(ce.staminaState(), DfaStaminaEngine.STAM_CRUISE);
 
     // 3. Acute Respiratory Surge on sudden steep pitch (BR jumps to 42 br/min before 2-min alpha1 drops)
     for (var s = 0; s < 15; s++) {
@@ -193,14 +119,14 @@ function dfaAlpha1AndStaminaFusionTrackCruiseSurgeRampAndWallAccurately(logger a
         arState = 0.66f * arState + noise2;
         ce.ingestRawRr(650 + Fmt.round(arState), nowMs);
         nowMs += 500;
-        ce.onSecondTick(nowMs, true, true, 128, 42, 114, 11.0f, 1.15f);
+        ce.onSecondTick(nowMs, true, true, 128, 42);
     }
-    Test.assertEqual(ce.staminaState(), CardioRespEngine.STAM_SURGE);
+    Test.assertEqual(ce.staminaState(), DfaStaminaEngine.STAM_SURGE);
     Test.assertEqual((ce.staminaPct() as Number) < (stamCruise as Number), true);
 
     // 4. Redline / Hitting the Wall: anti-correlated high-stress beats (alpha1 < 0.50) + 48 br/min
-    //    Even superimposed on a steep hill-climb HR ramp (520 -> 360 ms), Bartlett zero-phase detrending
-    //    prevents ramp drift from inflating alpha1!
+    //    Even superimposed on a steep hill-climb HR ramp (520 -> 360 ms), zero-phase detrending
+    //    and centered Float32 box residuals prevent ramp drift from inflating alpha1!
     ce.resetForNewWorkout();
     nowMs = 200000;
     var acState = 0.0f;
@@ -215,19 +141,19 @@ function dfaAlpha1AndStaminaFusionTrackCruiseSurgeRampAndWallAccurately(logger a
     }
     for (var tw = 0; tw < 8; tw++) {
         nowMs += 1000;
-        ce.onSecondTick(nowMs, true, true, 168, 48, 126, 14.0f, 1.05f);
+        ce.onSecondTick(nowMs, true, true, 168, 48);
     }
     var a1Wall = ce.dfaAlpha1();
     Test.assert(a1Wall != null);
     Test.assertEqual((a1Wall as Float) < 0.50f, true);
-    Test.assertEqual(ce.staminaState(), CardioRespEngine.STAM_WALL);
+    Test.assertEqual(ce.staminaState(), DfaStaminaEngine.STAM_WALL);
     Test.assertEqual((ce.staminaPct() as Number) <= 22, true);
 
     // 5. Strap dropout immediately blanks dfaAlpha1 and staminaPct (zero wrist OHR fabrication!)
-    ce.onSecondTick(nowMs + 1000, true, false, 166, 48, 126, 14.0f, 1.05f);
+    ce.onSecondTick(nowMs + 1000, true, false, 166, 48);
     Test.assert(ce.dfaAlpha1() == null);
     Test.assert(ce.staminaPct() == null);
-    Test.assertEqual(ce.staminaState(), CardioRespEngine.STAM_NO_STRAP);
+    Test.assertEqual(ce.staminaState(), DfaStaminaEngine.STAM_NO_STRAP);
 
     return true;
 }

@@ -48,27 +48,28 @@ function testDfaAlpha1AndTwoLayerStaminaCap(logger as Test.Logger) as Boolean {
         tMs += rr;
         ce.onSystemRrIntervals([rr] as Array<Number>, true, tMs);
     }
-    ce.onSecondTick(tMs, true, true, 79, 15, 85, 0.0f, 7.0f);
+    ce.onSecondTick(tMs, true, true, 125, 15);
     var a1 = ce.dfaAlpha1();
     var rawStam = ce.staminaPct();
     Test.assert(a1 != null && (a1 as Float) > 0.75f);
     Test.assert(rawStam != null && (rawStam as Number) >= 85);
 
-    // Simulate climb durability drop capping Max Tank below rawStam (e.g. Climb #1 fresh -> Climb #2 fatigued)
+    // Simulate climb durability drop capping Max Tank below rawStam (10m warmup + 25s onset + 20m separation)
     s.power.configure(CyclingPowerEngine.MODE_ROAD, 79.0f, 9.0f);
-    var dist = 0.0f;
+    s.power.setRestingHr(55);
+    var dist = 4000.0f;
     var alt = 100.0f;
-    for (var c1 = 1; c1 <= 75; c1++) {
+    for (var c1 = 601; c1 <= 705; c1++) {
         dist += 3.8f;
         alt += 3.8f * 0.065f;
         s.power.onSecondTick(c1 * 1000, c1, true, 3.8f, dist, alt, 0.0f, 101000.0f, null, 20.0f, 0.0f, null, null, null, true, 145, 25);
     }
-    for (var c2 = 420; c2 <= 500; c2++) {
+    for (var c2 = 1980; c2 <= 2085; c2++) {
         dist += 3.8f;
         alt += 3.8f * 0.065f;
         s.power.onSecondTick(c2 * 1000, c2, true, 3.8f, dist, alt, 0.0f, 101000.0f, null, 28.0f, 0.0f, null, null, null, true, 178, 38);
     }
-    s.power.flushSegmentOnSave(500);
+    s.power.flushSegmentOnSave(2085);
 
     var cap = s.power.durabilityCeilingPct();
     var effStam = s.effectiveStaminaPct();
@@ -151,6 +152,37 @@ function testLobbyBackgroundSuspendAndIdleAutoSleep(logger as Test.Logger) as Bo
     Test.assertEqual(s.isLobbySleeping(), false);
     Test.assertEqual(s.areRuntimeServicesActive(), true);
 
+    // Verify Bug #12 Fix (Active-Ride 48s Backlight Wrist-Raise Reset) + 15m Paused Prompt + 5m Saved Auto-Exit!
+    var origAwake = s.maxAwakeEnabled();
+    if (!origAwake) { s.toggleMaxAwake(); }
+    s.hrm.onExternalHrPacket(130, "BLE", 0, t1 + 191000);
+    s.requestStartFromLobby();
+    Test.assertEqual(s.phase(), CyclingSession.PHASE_ACTIVE);
+    var tb = System.getTimer() + 5000;
+    s.notifyUserInteraction(tb);
+    s.manageScreenKeepAwake(tb + 49000, CyclingSession.DISPLAY_HIGH_POWER, CyclingSession.DISPLAY_HIGH_POWER);
+    Test.assert(s.isKeepAwakeCoolingDownForTest());
+    s.manageScreenKeepAwake(tb + 50000, CyclingSession.DISPLAY_LOW_POWER, CyclingSession.DISPLAY_HIGH_POWER);
+    var pBeforeRaise = s.backlightPulseCountForTest();
+    s.manageScreenKeepAwake(tb + 55000, CyclingSession.DISPLAY_HIGH_POWER, CyclingSession.DISPLAY_LOW_POWER);
+    Test.assert(!s.isKeepAwakeCoolingDownForTest());
+    Test.assert(s.backlightPulseCountForTest() > pBeforeRaise);
+
+    s.pauseSession();
+    var tp = System.getTimer();
+    Test.assertEqual(s.checkPausedInactivityForTest(tp + 901000), true);
+    Test.assert(s.isPausePromptPending());
+    Test.assert(!s.isGpsHardwareEnabled());
+    s.acknowledgeStillExercising();
+    Test.assert(!s.isPausePromptPending());
+    Test.assert(s.isGpsHardwareEnabled());
+
+    s.saveSession();
+    Test.assert(s.isSavedAutoExitArmed());
+    s.returnToLobby();
+    Test.assert(!s.isSavedAutoExitArmed());
+
+    if (!origAwake) { s.toggleMaxAwake(); }
     s.stopAppServices();
     return true;
 }

@@ -19,6 +19,7 @@ const assert = require("assert");
 
 const ROOT = path.resolve(__dirname, "..");
 const SRC_DIR = path.join(ROOT, "source");
+const SHARED_CORE = path.resolve(ROOT, "..", "shared", "core");
 
 // 1. Audit manifest.xml
 const manifestText = fs.readFileSync(path.join(ROOT, "manifest.xml"), "utf8");
@@ -31,12 +32,19 @@ assert(
     "manifest.xml must use its own unique UUID so it does not overwrite Walk/Hike HRM on the watch"
 );
 
-// 2. Audit Monkey C sources
-const mcFiles = fs.readdirSync(SRC_DIR).filter((f) => f.endsWith(".mc"));
-assert(mcFiles.length >= 8, "Expected at least 8 Monkey C source modules");
+// 2. Audit Monkey C sources (app source/ + shared/core/)
+const mcEntries = [];
+for (const dir of [SRC_DIR, SHARED_CORE]) {
+    if (fs.existsSync(dir)) {
+        for (const f of fs.readdirSync(dir).filter((name) => name.endsWith(".mc"))) {
+            mcEntries.push({ file: f, fullPath: path.join(dir, f) });
+        }
+    }
+}
+assert(mcEntries.length >= 12, `Expected at least 12 Monkey C source modules (app + shared), found ${mcEntries.length}`);
 
-for (const file of mcFiles) {
-    const text = fs.readFileSync(path.join(SRC_DIR, file), "utf8");
+for (const { file, fullPath } of mcEntries) {
+    const text = fs.readFileSync(fullPath, "utf8");
     const lines = text.split(/\r?\n/);
     lines.forEach((line, idx) => {
         const stripped = line.replace(/\/\/.*$/, "");
@@ -49,7 +57,7 @@ for (const file of mcFiles) {
         if (/\bBluetoothLowEnergy\.pairDevice\s*\(/.test(stripped) || /\bextends\s+Ant\.GenericChannel\b/.test(stripped)) {
             throw new Error(`Native .FIT sensor hijack call in ${file}:${idx + 1}: ${line.trim()}`);
         }
-        if (/\bAttention\.backlight\s*\(/.test(stripped) && file !== "BiofeedbackSession.mc") {
+        if (/\bAttention\.backlight\s*\(/.test(stripped) && file !== "DisplayPowerGuard.mc") {
             throw new Error(`Unguarded Attention.backlight hazard in ${file}:${idx + 1}: ${line.trim()}`);
         }
         if (/!mHasEnabledNative(?:External|Ble|Ant)Hrm/.test(stripped)) {
@@ -59,33 +67,36 @@ for (const file of mcFiles) {
 }
 
 const sessionText = fs.readFileSync(path.join(SRC_DIR, "BiofeedbackSession.mc"), "utf8");
+const powerGuardText = fs.readFileSync(path.join(SHARED_CORE, "DisplayPowerGuard.mc"), "utf8");
+const sensorCtrlText = fs.readFileSync(path.join(SHARED_CORE, "SensorPowerController.mc"), "utf8");
 assert(
-    sessionText.includes("System.getDisplayMode()"),
-    "BiofeedbackSession.mc must inspect System.getDisplayMode() for 15 Hz / 1 Hz / 0 Hz AMOLED power scaling"
+    sessionText.includes("DisplayPowerGuard") && powerGuardText.includes("System.getDisplayMode()"),
+    "BiofeedbackSession.mc + DisplayPowerGuard must inspect System.getDisplayMode() for 15 Hz / 0.2 Hz / 0 Hz AMOLED power scaling"
 );
 assert(
-    /Sensor\.enableSensorEvents\s*\(\s*method\s*\(\s*:onSensorEvent\s*\)\s*\)/.test(sessionText) &&
-        /Sensor\.enableSensorEvents\s*\(\s*null\s*\)/.test(sessionText),
-    "BiofeedbackSession.mc must pair enableSensorEvents(method(:onSensorEvent)) with enableSensorEvents(null)"
+    sessionText.includes("SensorPowerController") &&
+        /Sensor\.enableSensorEvents\s*\(\s*callback\s*\)/.test(sensorCtrlText) &&
+        /Sensor\.enableSensorEvents\s*\(\s*null\s*\)/.test(sensorCtrlText),
+    "BiofeedbackSession.mc + SensorPowerController must pair enableSensorEvents with enableSensorEvents(null)"
 );
 assert(
-    /Sensor\.disableSensorType\s*\(\s*Sensor\.SENSOR_ONBOARD_HEARTRATE\s*\)/.test(sessionText),
-    "BiofeedbackSession.mc must suppress onboard wrist optical HR when external HRM 600 is locked"
+    /Sensor\.disableSensorType\s*\(\s*Sensor\.SENSOR_ONBOARD_HEARTRATE\s*\)/.test(sensorCtrlText),
+    "SensorPowerController must suppress onboard wrist optical HR when external HRM 600 is locked"
 );
 assert(
     sessionText.includes("SUB_SPORT_BREATHING"),
     "BiofeedbackSession.mc must record using native Garmin Activity.SUB_SPORT_BREATHING"
 );
-const keepAwakeMatch = sessionText.match(/KEEP_AWAKE_MAX_WINDOW_MS\s*=\s*(\d+)/);
+const keepAwakeMatch = powerGuardText.match(/KEEP_AWAKE_MAX_WINDOW_MS\s*=\s*(\d+)/);
 assert(
     keepAwakeMatch && Number(keepAwakeMatch[1]) <= 50000,
-    "BiofeedbackSession.mc must cap Attention.backlight continuous hold <= 50000ms (< Garmin 60s limit)"
+    "DisplayPowerGuard must cap Attention.backlight continuous hold <= 50000ms (< Garmin 60s limit)"
 );
 assert(
-    /function\s+pulseBacklightSafe[\s\S]*?try\s*\{[\s\S]*?Attention\.backlight\s*\(\s*true\s*\)[\s\S]*?\}\s*catch\s*\(/.test(sessionText),
-    "BiofeedbackSession.mc must wrap Attention.backlight(true) inside pulseBacklightSafe try/catch"
+    /function\s+pulseBacklightSafe[\s\S]*?try\s*\{[\s\S]*?Attention\.backlight\s*\(\s*true\s*\)[\s\S]*?\}\s*catch\s*\(/.test(powerGuardText),
+    "DisplayPowerGuard must wrap Attention.backlight(true) inside pulseBacklightSafe try/catch"
 );
-console.log(`[PASS] Static safety, zero-GPS, zero-hijack HRM, & AMOLED power audit across ${mcFiles.length} Monkey C modules`);
+console.log(`[PASS] Static safety, zero-GPS, zero-hijack HRM, & AMOLED power audit across ${mcEntries.length} Monkey C modules`);
 
 // 3. Verify icons24.fnt grayscale format and compiled .mbc 4-level AA
 const fntText = fs.readFileSync(path.join(ROOT, "resources", "fonts", "icons24.fnt"), "utf8");

@@ -4,28 +4,39 @@ import Toybox.WatchUi;
 
 // FR965 Touchscreen + 5-Button Input Delegate, Tune Protocol Menu2, and Pause Menu2.
 class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
-    public static const DRAG_SWIPE_THRESHOLD_PX = 68;
-    public static const TOUCH_TURN_COOLDOWN_MS = 450;
-
     private var mSession as BiofeedbackSession;
-    private var mDragStartX as Number? = null;
-    private var mDragStartY as Number? = null;
-    private var mDragConsumed as Boolean = false;
-    private var mSwipeSuppressedForGesture as Boolean = false;
-    private var mLastTouchTurnAtMs as Number? = null;
+    private var mRouter as TouchSwipeRouter;
 
     public function initialize(session as BiofeedbackSession) {
         BehaviorDelegate.initialize();
         mSession = session;
+        mRouter = new TouchSwipeRouter();
     }
 
     // Return false so FR965 touch taps route through coordinate-checked onTap(clickEvent),
-    // while physical START/STOP button handled via onKey(KEY_ENTER).
+    // while physical START/STOP button handled via onKey(KEY_ENTER/KEY_START).
     public function onSelect() as Boolean {
         return false;
     }
 
+    public function onKeyPressed(keyEvent as WatchUi.KeyEvent) as Boolean {
+        var nowMs = System.getTimer();
+        mSession.notifyUserInteraction(nowMs);
+        mRouter.noteKeyPressed(keyEvent.getKey(), nowMs);
+        return false;
+    }
+
     public function onBack() as Boolean {
+        var nowMs = System.getTimer();
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (!mRouter.consumePhysicalBack(nowMs)) {
+            if (mRouter.isDragSuppressActive(nowMs)) {
+                return true;
+            }
+            return handleTouchTurn(-1, nowMs);
+        }
         var ph = mSession.phase();
         if (ph == BiofeedbackSession.PHASE_ACTIVE) {
             mSession.pauseSession();
@@ -41,6 +52,9 @@ class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
     }
 
     public function onMenu() as Boolean {
+        if (mSession.notifyUserInteraction(System.getTimer())) {
+            return true;
+        }
         var ph = mSession.phase();
         if (ph == BiofeedbackSession.PHASE_LOBBY) {
             pushLobbyTuneMenu();
@@ -59,30 +73,43 @@ class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
     }
 
     public function onNextPage() as Boolean {
-        mSession.notifyUserInteraction(System.getTimer());
-        return stepByDirection(1);
+        var nowMs = System.getTimer();
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.consumePhysicalNav(nowMs)) {
+            return stepByDirection(1);
+        }
+        if (mRouter.isDragSuppressActive(nowMs)) {
+            return true;
+        }
+        return handleTouchTurn(1, nowMs);
     }
 
     public function onPreviousPage() as Boolean {
-        mSession.notifyUserInteraction(System.getTimer());
-        return stepByDirection(-1);
+        var nowMs = System.getTimer();
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.consumePhysicalNav(nowMs)) {
+            return stepByDirection(-1);
+        }
+        if (mRouter.isDragSuppressActive(nowMs)) {
+            return true;
+        }
+        return handleTouchTurn(-1, nowMs);
     }
 
-    // Single-detent touch page turner: guarantees 1 swipe = 1 page so middle Page 2/3 can never be
-    // double-skipped when Garmin OS fires both onDrag() and onSwipe() on the same finger gesture.
+    // Single-detent touch page turner via canonical TouchSwipeRouter.
     public function handleTouchTurn(dir as Number, nowMs as Number) as Boolean {
         mSession.notifyUserInteraction(nowMs);
-        if (mLastTouchTurnAtMs != null && Fmt.elapsedMs(nowMs, mLastTouchTurnAtMs) < TOUCH_TURN_COOLDOWN_MS) {
+        if (!mRouter.tryStartTouchTurn(nowMs)) {
             return true;
         }
         var ph = mSession.phase();
         var turned = stepByDirection(dir);
-        if (turned) {
-            mLastTouchTurnAtMs = nowMs;
-            // Lobby stepProtocol() already emits feedbackTick(); add matching tactile detent to Active & Saved pages!
-            if (ph != BiofeedbackSession.PHASE_LOBBY) {
-                mSession.hrm.feedbackTick();
-            }
+        if (turned && ph != BiofeedbackSession.PHASE_LOBBY) {
+            mSession.hrm.feedbackTick();
         }
         return turned;
     }
@@ -113,9 +140,11 @@ class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
     }
 
     public function onKey(keyEvent as WatchUi.KeyEvent) as Boolean {
-        mSession.notifyUserInteraction(System.getTimer());
+        if (mSession.notifyUserInteraction(System.getTimer())) {
+            return true;
+        }
         var key = keyEvent.getKey();
-        if (key == WatchUi.KEY_ENTER) {
+        if (key == WatchUi.KEY_ENTER || key == WatchUi.KEY_START) {
             var ph = mSession.phase();
             if (ph == BiofeedbackSession.PHASE_LOBBY) {
                 mSession.requestStartFromLobby();
@@ -145,11 +174,16 @@ class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
 
     public function onTap(clickEvent as WatchUi.ClickEvent) as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
-        if (mLastTouchTurnAtMs != null && Fmt.elapsedMs(nowMs, mLastTouchTurnAtMs) < 350) {
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.isTapBlocked(nowMs)) {
             return true;
         }
         var coords = clickEvent.getCoordinates();
+        if (coords == null || coords.size() < 2) {
+            return false;
+        }
         var x = coords[0];
         var y = coords[1];
         var ph = mSession.phase();
@@ -208,55 +242,32 @@ class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
 
     public function onSwipe(swipeEvent as WatchUi.SwipeEvent) as Boolean {
         var nowMs = System.getTimer();
-        if (mSwipeSuppressedForGesture) {
-            mSwipeSuppressedForGesture = false;
+        if (mSession.notifyUserInteraction(nowMs)) {
             return true;
         }
-        var dir = swipeEvent.getDirection();
-        if (dir == WatchUi.SWIPE_UP || dir == WatchUi.SWIPE_LEFT) {
+        var act = mRouter.processSwipe(swipeEvent, nowMs);
+        if (act == TouchSwipeRouter.TURN_NEXT) {
             return handleTouchTurn(1, nowMs);
         }
-        if (dir == WatchUi.SWIPE_DOWN || dir == WatchUi.SWIPE_RIGHT) {
+        if (act == TouchSwipeRouter.TURN_PREV) {
             return handleTouchTurn(-1, nowMs);
         }
-        return false;
+        return (act == TouchSwipeRouter.TURN_CONSUMED);
     }
 
     public function onDrag(dragEvent as WatchUi.DragEvent) as Boolean {
-        var type = dragEvent.getType();
-        var coords = dragEvent.getCoordinates();
-        if (type == WatchUi.DRAG_TYPE_START) {
-            mDragStartX = coords[0];
-            mDragStartY = coords[1];
-            mDragConsumed = false;
-            mSwipeSuppressedForGesture = false;
-            return false;
+        var nowMs = System.getTimer();
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
         }
-        if (type == WatchUi.DRAG_TYPE_STOP) {
-            var wasConsumed = mDragConsumed;
-            mDragStartX = null;
-            mDragStartY = null;
-            mDragConsumed = false;
-            // Note: leave mSwipeSuppressedForGesture intact because Garmin OS fires onSwipe AFTER DRAG_TYPE_STOP!
-            return wasConsumed;
+        var act = mRouter.processDrag(dragEvent, nowMs);
+        if (act == TouchSwipeRouter.TURN_NEXT) {
+            return handleTouchTurn(1, nowMs);
         }
-        if (mDragConsumed || mDragStartX == null || mDragStartY == null) {
-            return mDragConsumed;
+        if (act == TouchSwipeRouter.TURN_PREV) {
+            return handleTouchTurn(-1, nowMs);
         }
-        var dx = coords[0] - (mDragStartX as Number);
-        var dy = coords[1] - (mDragStartY as Number);
-        var adx = dx.abs();
-        var ady = dy.abs();
-        if (adx >= DRAG_SWIPE_THRESHOLD_PX || ady >= DRAG_SWIPE_THRESHOLD_PX) {
-            mDragConsumed = true;
-            mSwipeSuppressedForGesture = true;
-            var nowMs = System.getTimer();
-            if (ady >= adx) {
-                return handleTouchTurn((dy < 0) ? 1 : -1, nowMs);
-            }
-            return handleTouchTurn((dx < 0) ? 1 : -1, nowMs);
-        }
-        return false;
+        return (act == TouchSwipeRouter.TURN_CONSUMED);
     }
 
     // Test seam verifying exact FR965 DRAG_START -> DRAG_CONTINUE -> DRAG_STOP -> SWIPE single-page detent behavior.
@@ -267,37 +278,21 @@ class BiofeedbackDelegate extends WatchUi.BehaviorDelegate {
         endY as Number,
         nowMs as Number
     ) as Void {
-        mDragStartX = startX;
-        mDragStartY = startY;
-        mDragConsumed = false;
-        mSwipeSuppressedForGesture = false;
-
-        var dx = endX - startX;
-        var dy = endY - startY;
-        if (dx.abs() >= DRAG_SWIPE_THRESHOLD_PX || dy.abs() >= DRAG_SWIPE_THRESHOLD_PX) {
-            mDragConsumed = true;
-            mSwipeSuppressedForGesture = true;
-            if (dy.abs() >= dx.abs()) {
-                handleTouchTurn((dy < 0) ? 1 : -1, nowMs);
-            } else {
-                handleTouchTurn((dx < 0) ? 1 : -1, nowMs);
-            }
-        }
-        // DRAG_TYPE_STOP
-        mDragStartX = null;
-        mDragStartY = null;
-        mDragConsumed = false;
-        // Trailing OS SWIPE event 40ms later
-        if (mSwipeSuppressedForGesture) {
-            mSwipeSuppressedForGesture = false;
-        } else {
-            handleTouchTurn((dy < 0) ? 1 : -1, nowMs + 40);
+        var act = mRouter.simulateDragThenTrailingSwipeForTest(startX, startY, endX, endY, nowMs);
+        if (act == TouchSwipeRouter.TURN_NEXT) {
+            handleTouchTurn(1, nowMs);
+        } else if (act == TouchSwipeRouter.TURN_PREV) {
+            handleTouchTurn(-1, nowMs);
         }
     }
 
     public function pushPauseMenu() as Void {
-        var menu = new WatchUi.Menu2({ :title => "Paused" });
+        var title = mSession.isPausePromptPending() ? "Still Exercising?" : "Paused";
+        var menu = new WatchUi.Menu2({ :title => title });
         menu.addItem(new WatchUi.MenuItem(WatchUi.loadResource(Rez.Strings.MenuResume) as String, null, :resume, null));
+        if (mSession.isPausePromptPending()) {
+            menu.addItem(new WatchUi.MenuItem("Keep Paused", "Reset 15m timer", :keepPaused, null));
+        }
         menu.addItem(new WatchUi.MenuItem(WatchUi.loadResource(Rez.Strings.MenuSave) as String, null, :save, null));
         if (!mSession.hrm.isConnected()) {
             menu.addItem(new WatchUi.MenuItem(WatchUi.loadResource(Rez.Strings.MenuReconnect) as String, null, :reconnect, null));
@@ -352,6 +347,9 @@ class BioPauseMenuDelegate extends WatchUi.Menu2InputDelegate {
         if (id == :resume) {
             WatchUi.popView(WatchUi.SLIDE_DOWN);
             mSession.resumeSession();
+        } else if (id == :keepPaused) {
+            WatchUi.popView(WatchUi.SLIDE_DOWN);
+            mSession.acknowledgeStillExercising();
         } else if (id == :save) {
             WatchUi.popView(WatchUi.SLIDE_DOWN);
             mSession.saveSession();
@@ -366,11 +364,7 @@ class BioPauseMenuDelegate extends WatchUi.Menu2InputDelegate {
             item.setSubLabel(mSession.keepAwakeEnabled() ? "Max Awake" : "Standard");
         } else if (id == :discard) {
             var prompt = WatchUi.loadResource(Rez.Strings.ConfirmDiscard) as String;
-            WatchUi.pushView(
-                new WatchUi.Confirmation(prompt),
-                new BioDiscardConfirmDelegate(mSession),
-                WatchUi.SLIDE_IMMEDIATE
-            );
+            TouchSwipeRouter.switchToDiscardConfirmation(prompt, new BioDiscardConfirmDelegate(mSession));
         }
     }
 
@@ -389,11 +383,9 @@ class BioDiscardConfirmDelegate extends WatchUi.ConfirmationDelegate {
 
     public function onResponse(response as WatchUi.Confirm) as Boolean {
         if (response == WatchUi.CONFIRM_YES) {
-            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             mSession.discardSession();
-            return true;
         }
-        return false;
+        return true;
     }
 }
 

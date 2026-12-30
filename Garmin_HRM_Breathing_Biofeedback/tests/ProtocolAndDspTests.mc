@@ -159,6 +159,35 @@ function quadratureCoherenceIsPhaseInvariantBoundedAndIdentifiesPeakResonanceSta
 
     Test.assertEqual(eng.bestResonanceStage(), 2);
     Test.assertEqual(eng.bestResonanceRateX10(), 55);
+
+    // Phase 2 Guard: 180-deg inverted anti-phase HR (plunging on inhale, peaking on exhale) MUST be rejected as 0% coherence!
+    eng.reset();
+    var tAnti = 20000;
+    for (var ca = 0; ca < 2; ca++) {
+        for (var ka = 0; ka < 10; ka++) {
+            var angA = twoPi * (ka.toFloat() / 10.0f);
+            var bpmA = 68.0f - 11.0f * Math.sin(angA).toFloat();
+            var rrA = Fmt.round(60000.0f / bpmA);
+            tAnti += rrA;
+            eng.onRrIntervals([rrA] as Array<Number>, ca, angA, 1, true, false, tAnti);
+        }
+    }
+    Test.assertEqual(eng.coherencePct(), 0);
+
+    // Stage boundary attribution: last breath of Stage 0 MUST NOT leak into Stage 1 when cycleIdx increments at stage transition!
+    eng.reset();
+    var tStg = 50000;
+    for (var kb = 0; kb < 8; kb++) {
+        var angB = twoPi * (kb.toFloat() / 8.0f);
+        var bpmB = 68.0f + 9.0f * Math.sin(angB).toFloat();
+        var rrB = Fmt.round(60000.0f / bpmB);
+        tStg += rrB;
+        eng.onRrIntervals([rrB] as Array<Number>, 0, angB, 0, true, false, tStg);
+    }
+    // Stage transitions 0 -> 1 on new cycleIdx=20 (unscored washout of Stage 1): previous breath belongs to Stage 0!
+    eng.onRrIntervals([880] as Array<Number>, 20, 0.1f, 1, false, false, tStg + 900);
+    Test.assert(eng.stageMeanRsa(0) != null);
+    Test.assert(eng.stageMeanRsa(1) == null);
     return true;
 }
 
@@ -176,6 +205,30 @@ function imstInterSetHeartRateRecoveryDropMeasuresPeakToRestDeceleration(logger 
     Test.assert(drop != null);
     Test.assert((drop as Number) >= 22 && (drop as Number) <= 25);
     Test.assertEqual(eng.bestImstRecoveryDropBpm(), drop);
+
+    // Phase 2 IMST Mueller-Maneuver Confound Guard:
+    // In IMST mode, loaded inspiratory work & first 14s of rest MUST suppress rMSSD; >=15s rest cleanly computes vagal rMSSD!
+    eng.reset();
+    eng.setImstMode(true);
+    var ti = 10000;
+    for (var w = 0; w < 10; w++) {
+        var rrW = (w % 2 == 0) ? 620 : 740;
+        ti += rrW;
+        eng.onRrIntervals([rrW] as Array<Number>, 1, 1.0f, 0, true, false, ti);
+    }
+    Test.assert(eng.hrvRmssd() == null); // Suppressed during loaded Mueller work!
+    for (var rSec = 1; rSec <= 14; rSec++) {
+        ti += 1000;
+        eng.onActiveSecondTick(30 + rSec, 6, 0, false, true, ti);
+        eng.onRrIntervals([750, 820] as Array<Number>, 6, 0.0f, 0, false, true, ti);
+    }
+    Test.assert(eng.hrvRmssd() == null); // Suppressed during 15s post-set baroreceptor washout!
+    for (var rSec2 = 15; rSec2 <= 22; rSec2++) {
+        ti += 1000;
+        eng.onActiveSecondTick(30 + rSec2, 6, 0, false, true, ti);
+        eng.onRrIntervals([800, 855] as Array<Number>, 6, 0.0f, 0, false, true, ti);
+    }
+    Test.assert(eng.hrvRmssd() != null && (eng.hrvRmssd() as Number) > 20);
     return true;
 }
 

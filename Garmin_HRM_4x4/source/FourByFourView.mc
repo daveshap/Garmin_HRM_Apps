@@ -191,11 +191,17 @@ class FourByFourView extends WatchUi.View {
         var heroTxt = "--";
 
         if (ph == FourByFourSession.PHASE_LOBBY) {
-            topTxt = mSession.canStartFromLobby() ? "READY" : "WAIT HRM+GPS";
-            topCol = mSession.canStartFromLobby() ? Pal.AOD_GREEN : Pal.AOD_AMBER;
-            heroTxt = (hr != null) ? (hr as Number).toString() : "--";
+            if (mSession.isLobbySleeping()) {
+                topTxt = "SLEEPING";
+                topCol = Pal.AOD_SUB;
+                heroTxt = "TAP";
+            } else {
+                topTxt = mSession.canStartFromLobby() ? "READY" : "WAIT HRM+GPS";
+                topCol = mSession.canStartFromLobby() ? Pal.AOD_GREEN : Pal.AOD_AMBER;
+                heroTxt = (hr != null) ? (hr as Number).toString() : "--";
+            }
         } else if (ph == FourByFourSession.PHASE_PAUSED) {
-            topTxt = "PAUSED";
+            topTxt = mSession.isPausePromptPending() ? "STILL GOING?" : "PAUSED";
             topCol = Pal.AOD_AMBER;
             heroTxt = Fmt.timerMS(mSession.activeSeconds());
         } else if (mSession.mode() == IntervalEngine.MODE_HILL_CAL) {
@@ -365,21 +371,24 @@ class FourByFourView extends WatchUi.View {
         drawLobbyPill(dc, 232, 268, 158, 50, toneTxt, toneCol);
 
         // 4. Big Primary Start CTA Pill: x=89..365 (w=276), y=328..404 (h=76, r=38)
-        var ready = hrmOk && gpsOk;
-        var ctaText = isHillCal ? "START CAL" : (isHillInt ? "START HILLS" : "START 4x4");
+        var sleeping = mSession.isLobbySleeping();
+        var ready = !sleeping && hrmOk && gpsOk;
+        var ctaText = sleeping ? "TAP TO WAKE" : (isHillCal ? "START CAL" : (isHillInt ? "START HILLS" : "START 4x4"));
         if (ready) {
             dc.setColor(Pal.ZONE_OK, Pal.ZONE_OK);
             dc.fillRoundedRectangle(89, 328, 276, 76, 38);
             dc.setColor(Pal.BG, Graphics.COLOR_TRANSPARENT);
         } else {
-            if (!hrmOk && !gpsOk) {
-                ctaText = "WAIT HRM+GPS";
-            } else if (!hrmOk) {
-                ctaText = "WAIT HRM";
-            } else {
-                ctaText = "WAIT GPS";
+            if (!sleeping) {
+                if (!hrmOk && !gpsOk) {
+                    ctaText = "WAIT HRM+GPS";
+                } else if (!hrmOk) {
+                    ctaText = "WAIT HRM";
+                } else {
+                    ctaText = "WAIT GPS";
+                }
             }
-            var blkCol = (gateWarn || !hrmOk) ? Pal.HIGH_RED : Pal.WARN_AMB;
+            var blkCol = sleeping ? Pal.SUB : ((gateWarn || !hrmOk) ? Pal.HIGH_RED : Pal.WARN_AMB);
             dc.setColor(Pal.CARD_HI, Pal.CARD_HI);
             dc.fillRoundedRectangle(89, 328, 276, 76, 38);
             dc.setPenWidth(3);
@@ -483,12 +492,13 @@ class FourByFourView extends WatchUi.View {
             dc.drawText(hx + ICON_W + 4, 64, fB26, "HRM", Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
         }
 
-        // Right Pill: Solid Amber [ PAUSED ] when paused, else GPS status + bold run timer (x=232..346)
+        // Right Pill: Solid Amber [ PAUSED ] / [ STILL? ] when paused, else GPS status + bold run timer (x=232..346)
         if (mSession.phase() == FourByFourSession.PHASE_PAUSED) {
+            var pTxt = mSession.isPausePromptPending() ? "STILL?" : "PAUSED";
             dc.setColor(Pal.WARN_AMB, Pal.WARN_AMB);
             dc.fillRoundedRectangle(232, 46, 114, 36, 18);
             dc.setColor(Pal.BG, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(289, 64, fB26, "PAUSED", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            dc.drawText(289, 64, fB26, pTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         } else {
             var gpsOk = mSession.isGpsLocked();
             var gpsCol = gpsOk ? Pal.ZONE_OK : Pal.WARN_AMB;
@@ -614,10 +624,25 @@ class FourByFourView extends WatchUi.View {
 
         var hrStr = (hr != null) ? (hr as Number).toString() : "--";
         var hrLbl = (pct != null) ? ("HR · " + (pct as Number).toString() + "%") : "HR BPM";
-        var paceStr = Fmt.paceMinPerMile(mSession.liveSpeedMps());
-
         drawBigSplitCell(dc, 138, 282, 342, hrLbl, hrStr, colorForLiveHr(hr));
-        drawBigSplitCell(dc, 316, 282, 342, "PACE", paceStr, Pal.INK);
+
+        // During 3:00 Active Recovery, replace instant rest-jog PACE with clinical 60-Second Heart Rate Recovery (HRR60)
+        if (st == IntervalEngine.ST_REST) {
+            var hrrVal = (eng.restElapsedSec() >= 60 && eng.lastHrr60Bpm() != null)
+                ? eng.lastHrr60Bpm()
+                : eng.liveRestHrDropBpm();
+            var hrrLbl = (eng.restElapsedSec() >= 60 && eng.lastHrr60Bpm() != null) ? "HRR 60S" : "HR DROP";
+            var hrrStr = (hrrVal != null) ? ("-" + (hrrVal as Number).toString()) : "--";
+            var hrrCol = Pal.SUB;
+            if (hrrVal != null) {
+                var dv = hrrVal as Number;
+                hrrCol = (dv >= 25) ? Pal.ZONE_OK : ((dv >= 13) ? Pal.WARN_AMB : Pal.HIGH_RED);
+            }
+            drawBigSplitCell(dc, 316, 282, 342, hrrLbl, hrrStr, hrrCol);
+        } else {
+            var paceStr = Fmt.paceMinPerMile(mSession.liveSpeedMps());
+            drawBigSplitCell(dc, 316, 282, 342, "PACE", paceStr, Pal.INK);
+        }
     }
 
     private function drawHillCalCockpit(dc as Dc) as Void {
@@ -660,13 +685,13 @@ class FourByFourView extends WatchUi.View {
         drawHorizontalGauge(dc, CX - 168, 246, 336, 12, frac, ringCol);
         drawVDivider(dc, CX, 268, 384);
 
-        var pk15 = eng.sustainedPeakHr();
-        var pkStr = (pk15 != null) ? (pk15 as Number).toString() : "--";
-        var isNewHigh = (pk15 != null && (pk15 as Number) > mSession.maxHr());
+        var pk5 = eng.sustainedPeakHr();
+        var pkStr = (pk5 != null) ? (pk5 as Number).toString() : "--";
+        var isNewHigh = (pk5 != null && (pk5 as Number) > mSession.maxHr());
         var vc = eng.validClimbs();
         var pkLbl = isNewHigh
             ? "NEW MAX!"
-            : ((vc > 0) ? ("15S · H" + vc.toString()) : "15S MAX");
+            : ((vc > 0) ? ("5S · H" + vc.toString()) : "5S MAX");
         var gradeCol = (cst == IntervalEngine.CAL_ASCENDING)
             ? Pal.HR_CORAL
             : ((cst == IntervalEngine.CAL_DESCENDING) ? Pal.REST_CYAN : ((cst == IntervalEngine.CAL_TOP) ? Pal.ZONE_OK : Pal.SUB));
@@ -823,7 +848,7 @@ class FourByFourView extends WatchUi.View {
             var zLbl = (md == IntervalEngine.MODE_HILL_INTERVALS) ? "80%+ TIME" : "85%+ TIME";
             drawBigSplitCell(dc, 138, 280, 340, zLbl, Fmt.timerMS(eng.totalZoneWorkSec()), Pal.ZONE_OK);
         }
-        drawBigSplitCell(dc, 316, 280, 340, "PEAK 15S", pkStr, Pal.HR_CORAL);
+        drawBigSplitCell(dc, 316, 280, 340, "PEAK 5S", pkStr, Pal.HR_CORAL);
     }
 
     private function drawHrBandCard(
@@ -949,24 +974,24 @@ class FourByFourView extends WatchUi.View {
         var bannerTxt = "STRAP REQUIRED";
         var bannerCol = Pal.HIGH_RED;
         if (strapOk) {
-            if (stState == StaminaEngine.STAM_WALL) {
+            if (stState == DfaStaminaEngine.STAM_WALL) {
                 bannerTxt = "REDLINE · WALL";
                 bannerCol = Pal.HIGH_RED;
-            } else if (stState == StaminaEngine.STAM_DRIFT) {
-                bannerTxt = "HEAT · DRIFT";
+            } else if (stState == DfaStaminaEngine.STAM_DRIFT) {
+                bannerTxt = "TEMPO · HEAVY";
                 bannerCol = Pal.WARN_AMB;
-            } else if (stState == StaminaEngine.STAM_SURGE) {
+            } else if (stState == DfaStaminaEngine.STAM_SURGE) {
                 bannerTxt = (mSession.mode() == IntervalEngine.MODE_4X4) ? "PACE SURGE" : "CLIMB SURGE";
                 bannerCol = Pal.WARN_AMB;
-            } else if (stState == StaminaEngine.STAM_CRUISE && stam != null) {
+            } else if (stState == DfaStaminaEngine.STAM_CRUISE && stam != null) {
                 bannerTxt = "ALL-DAY CRUISE";
                 bannerCol = Pal.ZONE_OK;
-            } else if (stState == StaminaEngine.STAM_NOISY) {
+            } else if (stState == DfaStaminaEngine.STAM_NOISY) {
                 bannerTxt = "SIGNAL NOISY";
                 bannerCol = Pal.WARN_AMB;
             } else {
-                var synced = Fmt.clampInt(se.dfaWindowBeats(), 0, StaminaEngine.DFA_MIN_BEATS);
-                bannerTxt = "SYNC R-R · " + synced.toString() + "/60";
+                var synced = Fmt.clampInt(se.dfaWindowBeats(), 0, DfaStaminaEngine.DFA_MIN_BEATS);
+                bannerTxt = "SYNC R-R · " + synced.toString() + "/" + DfaStaminaEngine.DFA_MIN_BEATS.toString();
                 bannerCol = Pal.REST_CYAN;
             }
         }
@@ -1038,7 +1063,7 @@ class FourByFourView extends WatchUi.View {
                 litCount = Fmt.clampInt((sv * segCount + 50) / 100, 1, segCount);
             }
         } else if (warmupBeats > 0) {
-            litCount = Fmt.clampInt((warmupBeats * segCount) / StaminaEngine.DFA_MIN_BEATS, 0, segCount);
+            litCount = Fmt.clampInt((warmupBeats * segCount) / DfaStaminaEngine.DFA_MIN_BEATS, 0, segCount);
         }
 
         for (var i = 0; i < segCount; i++) {

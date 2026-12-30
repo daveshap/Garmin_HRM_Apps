@@ -1,0 +1,17 @@
+<fitContributions>
+    <fitField id="0" displayInChart="true" sortOrder="0" precision="0"
+        chartTitle="@Strings.FitHrvLabel" dataLabel="@Strings.FitHrvLabel"
+        unitLabel="@Strings.FitHrvUnits" fillColor="#10B981" />
+    <fitField id="1" displayInChart="true" sortOrder="1" precision="1"
+        chartTitle="@Strings.FitRsaLabel" dataLabel="@Strings.FitRsaLabel"
+        unitLabel="@Strings.FitRsaUnits" fillColor="#38BDF8" />
+    <fitField id="2" displayInChart="true" sortOrder="2" precision="0"
+        chartTitle="@Strings.FitCohLabel" dataLabel="@Strings.FitCohLabel"
+        unitLabel="@Strings.FitCohUnits" fillColor="#F59E0B" />
+    <fitField id="3" displayInActivitySummary="true" sortOrder="3" precision="1"
+        dataLabel="@Strings.FitPeakRsaLabel" unitLabel="@Strings.FitRsaUnits" />
+    <fitField id="4" displayInActivitySummary="true" sortOrder="4" precision="0"
+        dataLabel="@Strings.FitAvgCohLabel" unitLabel="@Strings.FitCohUnits" />
+    <fitField id="5" displayInActivitySummary="true" sortOrder="5" precision="0"
+        dataLabel="@Strings.FitEndHrvLabel" unitLabel="@Strings.FitHrvUnits" />
+</fitContributions>

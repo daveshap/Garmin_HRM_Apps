@@ -1,10 +1,10 @@
 import Toybox.Lang;
 
-// Full-activity auto-compressing time-series buffer (0:00 to now, O(1) RAM).
-// Never discards early workout history like a sliding window: when all 180 slots
-// fill, adjacent pairs fold in-place to 90 points and stepSeconds doubles (1s -> 2s -> 4s...).
-// Missing observations remain MISSING (-999999), never fabricated as zero, so 0 and
-// negative values (e.g. below-sea-level elevation) remain distinct valid measurements.
+// Canonical O(1)-RAM full-activity auto-compressing time-series buffer (0:00 -> now).
+// Never discards early workout history like a sliding window: when all 180 slots fill,
+// adjacent pairs fold in-place to 90 points, stepSeconds doubles (1s -> 2s -> 4s...),
+// and committed-bucket minValue/maxValue recompute so transient spikes never skew Y-scaling.
+// Missing observations remain MISSING (-999999) so 0 and negative values stay distinct.
 class FullSeriesBuffer {
     public static const CAPACITY = 180;
     public static const MISSING = -999999;
@@ -44,15 +44,13 @@ class FullSeriesBuffer {
 
     // Push one 1-Hz active-timer observation (null if sensor reading is unavailable).
     public function pushSecond(sample as Number?) as Void {
-        // Fold as soon as a new second arrives past a full 180-point window so every
-        // committed bucket in mValues has identical time width mStepSec.
         if (mCount >= CAPACITY) {
             foldInPlace();
         }
 
         mTotalSec += 1;
         if (sample != null && sample != MISSING) {
-            mPendingSum += sample;
+            mPendingSum += sample as Number;
             mPendingValid += 1;
         }
         mPendingTicks += 1;
@@ -60,7 +58,7 @@ class FullSeriesBuffer {
         if (mPendingTicks >= mStepSec) {
             var bucketVal = MISSING;
             if (mPendingValid > 0) {
-                bucketVal = Fmt.round(mPendingSum.toFloat() / mPendingValid.toFloat());
+                bucketVal = CoreFmt.round(mPendingSum.toFloat() / mPendingValid.toFloat());
             }
             mPendingSum = 0;
             mPendingValid = 0;
@@ -90,7 +88,7 @@ class FullSeriesBuffer {
             var b = mValues[2 * i + 1];
             var merged = MISSING;
             if (a != MISSING && b != MISSING) {
-                merged = Fmt.round((a + b).toFloat() / 2.0f);
+                merged = CoreFmt.round((a + b).toFloat() / 2.0f);
             } else if (a != MISSING) {
                 merged = a;
             } else if (b != MISSING) {
@@ -108,9 +106,6 @@ class FullSeriesBuffer {
         }
         mCount = half;
         mStepSec = mStepSec * 2;
-
-        // If any partial pending ticks existed before the fold, they remain valid
-        // toward the newly doubled mStepSec window without losing observations.
     }
 
     public function count() as Number {

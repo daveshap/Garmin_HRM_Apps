@@ -22,8 +22,9 @@ function testFullSeriesBufferFoldingAndMissingGaps(logger as Test.Logger) as Boo
     Test.assertEqual(buf.totalSeconds(), 500);
     Test.assertEqual(buf.count(), 125);
     Test.assert(buf.hasValidData());
-    Test.assertEqual(buf.minValue(), -50);
-    Test.assertEqual(buf.maxValue(), 449);
+    // FullSeriesBuffer recomputes committed-bucket min/max on fold (buckets [-50..-47] -> -49, [446..449] -> 448)
+    Test.assertEqual(buf.minValue(), -49);
+    Test.assertEqual(buf.maxValue(), 448);
     return true;
 }
 

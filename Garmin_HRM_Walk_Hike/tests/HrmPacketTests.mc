@@ -150,12 +150,13 @@ function zeroHijackNativeModeDropsIfNativeFitHrStreamStopsAndCyclesBeatListener(
 
 (:test)
 function bleScanDutyCycleWristOnlySuppressionAndCleanRadioTeardown(logger as Test.Logger) as Boolean {
-    // 1. Verify proven 3.5s max scan window + low-power connected/paused BLE rest intervals
+    // 1. Verify proven 3.5s max scan window + low-power connected/paused BLE rest intervals + paused candidate cadence
     Test.assertEqual(HrmManager.computeBleScanMaxOnMs(HrmManager.STATE_CONNECTED), 3500);
     Test.assertEqual(HrmManager.computeBleScanMaxOnMs(HrmManager.STATE_SEARCHING), 3500);
-    Test.assertEqual(HrmManager.computeBleScanRestGapMs(HrmManager.STATE_CONNECTED, false), 15000);
-    Test.assertEqual(HrmManager.computeBleScanRestGapMs(HrmManager.STATE_CONNECTED, true), 20000);
-    Test.assertEqual(HrmManager.computeBleScanRestGapMs(HrmManager.STATE_DROPPED, false), 8000);
+    Test.assertEqual(HrmManager.computeBleScanRestGapMs(HrmManager.STATE_CONNECTED, false), 10000);
+    Test.assertEqual(HrmManager.computeBleScanRestGapMs(HrmManager.STATE_CONNECTED, true), 14000);
+    Test.assertEqual(HrmManager.computeBleScanRestGapMs(HrmManager.STATE_DROPPED, false), 5000);
+    Test.assertEqual(HrmManager.computeBleScanRestGapMsEx(HrmManager.STATE_DROPPED, true, true), 1500);
     Test.assertEqual(HrmManager.computeBleScanRestGapMs(HrmManager.STATE_SEARCHING, false), 1200);
     Test.assertEqual(HrmManager.computeBleScanRestGapMs(HrmManager.STATE_RECONNECTING, false), 1000);
 
@@ -182,7 +183,7 @@ function bleScanDutyCycleWristOnlySuppressionAndCleanRadioTeardown(logger as Tes
     mgr.onExternalHrPacket(72, "BLE", 0, tStart + 2600);
     Test.assertEqual(mgr.isConnected(), true);
     Test.assertEqual(mgr.isAntSearchActive(), false);
-    mgr.onSecondTickWithHr(tStart + 65000, true, 74); // Exceeds 55s BLE beacon timeout -> drops
+    mgr.onSecondTickWithHr(tStart + 36000, true, 74); // Exceeds 30s BLE beacon timeout -> drops
     Test.assertEqual(mgr.state(), HrmManager.STATE_DROPPED);
     Test.assertEqual(mgr.isAntSearchActive(), true);
 

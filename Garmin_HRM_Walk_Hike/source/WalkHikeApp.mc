@@ -32,6 +32,12 @@ class WalkHikeApp extends Application.AppBase {
         }
     }
 
+    public function onDisplayModeChanged() as Void {
+        if (mWorkout != null) {
+            (mWorkout as WorkoutSession).onDisplayModeChanged();
+        }
+    }
+
     public function getInitialView() as [Views] or [Views, InputDelegates] {
         if (mWorkout == null) {
             mWorkout = new WorkoutSession();

@@ -92,7 +92,7 @@ class BiofeedbackView extends WatchUi.View {
         } else if (ph == BiofeedbackSession.PHASE_SAVED) {
             drawSavedSummary(dc);
         } else {
-            var snap = mSession.evaluateCurrentPacer(nowMs);
+            var snap = mSession.currentPacerSnap(nowMs);
             var pg = mSession.page();
             if (pg == BiofeedbackSession.PAGE_PACER_RING) {
                 drawPacerRingPage(dc, snap, nowMs);
@@ -133,19 +133,23 @@ class BiofeedbackView extends WatchUi.View {
         }
 
         var connected = mSession.hrm.isConnected();
-        var snap = mSession.evaluateCurrentPacer(nowMs);
+        var snap = mSession.currentPacerSnap(nowMs);
         var phaseLbl = (ph == BiofeedbackSession.PHASE_LOBBY)
-            ? (connected ? "HRM 600 READY" : "NEED HRM 600")
-            : ((ph == BiofeedbackSession.PHASE_PAUSED) ? "PAUSED" : (snap[:phaseLabel] as String));
-        var phaseCol = !connected
-            ? Pal.HRM_DROP
-            : phaseAccentColor(snap[:phase] as Number);
+            ? (mSession.isLobbySleeping() ? "SLEEPING" : (connected ? "HRM 600 READY" : "NEED HRM 600"))
+            : ((ph == BiofeedbackSession.PHASE_PAUSED)
+                ? (mSession.isPausePromptPending() ? "STILL GOING?" : "PAUSED")
+                : (snap[:phaseLabel] as String));
+        var phaseCol = (ph == BiofeedbackSession.PHASE_LOBBY && mSession.isLobbySleeping())
+            ? Pal.SUB
+            : (!connected ? Pal.HRM_DROP : phaseAccentColor(snap[:phase] as Number));
 
         dc.setColor(phaseCol, Graphics.COLOR_TRANSPARENT);
         dc.drawText(CX + ox, 134 + oy, fTitle, phaseLbl, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
         var centerMain = "--";
-        if (ph == BiofeedbackSession.PHASE_ACTIVE) {
+        if (ph == BiofeedbackSession.PHASE_LOBBY && mSession.isLobbySleeping()) {
+            centerMain = "TAP";
+        } else if (ph == BiofeedbackSession.PHASE_ACTIVE) {
             centerMain = Fmt.phaseCountdown(snap[:phaseRemMs] as Number, false) + "s";
         } else {
             var lobbyHr = mSession.effectiveHeartRate();
@@ -279,7 +283,8 @@ class BiofeedbackView extends WatchUi.View {
         var bY = 328;
         var bW = 224;
         var bH = 64;
-        if (connected) {
+        var sleeping = mSession.isLobbySleeping();
+        if (!sleeping && connected) {
             dc.setColor(Pal.HRM_OK, Pal.HRM_OK);
             dc.fillRoundedRectangle(bX, bY, bW, bH, 26);
             dc.setColor(Pal.BG, Graphics.COLOR_TRANSPARENT);
@@ -288,10 +293,10 @@ class BiofeedbackView extends WatchUi.View {
             dc.setColor(Pal.CARD, Pal.CARD);
             dc.fillRoundedRectangle(bX, bY, bW, bH, 26);
             dc.setPenWidth(2);
-            dc.setColor(gateWarn ? Pal.HRM_DROP : Pal.HAIRLINE, Graphics.COLOR_TRANSPARENT);
+            dc.setColor(sleeping ? Pal.SUB : (gateWarn ? Pal.HRM_DROP : Pal.HAIRLINE), Graphics.COLOR_TRANSPARENT);
             dc.drawRoundedRectangle(bX, bY, bW, bH, 26);
-            dc.setColor(gateWarn ? Pal.HRM_DROP : Pal.LABEL, Graphics.COLOR_TRANSPARENT);
-            dc.drawText(CX, bY + 32, fSub, "NEED HRM 600", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+            dc.setColor(sleeping ? Pal.SUB : (gateWarn ? Pal.HRM_DROP : Pal.LABEL), Graphics.COLOR_TRANSPARENT);
+            dc.drawText(CX, bY + 32, fSub, sleeping ? "TAP TO WAKE" : "NEED HRM 600", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
         }
 
         dc.setColor(Pal.MUTED, Graphics.COLOR_TRANSPARENT);
@@ -805,12 +810,15 @@ class BiofeedbackView extends WatchUi.View {
     }
 
     private function drawPausedPill(dc as Dc) as Void {
+        var prompt = mSession.isPausePromptPending();
+        var w = prompt ? 256 : 180;
+        var x = CX - (w / 2);
         dc.setColor(Pal.BG, Pal.BG);
-        dc.fillRoundedRectangle(137, 194, 180, 56, 22);
+        dc.fillRoundedRectangle(x, 194, w, 56, 22);
         dc.setPenWidth(3);
         dc.setColor(Pal.HOLD, Graphics.COLOR_TRANSPARENT);
-        dc.drawRoundedRectangle(137, 194, 180, 56, 22);
-        dc.drawText(CX, 222, fTitle, "PAUSED", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawRoundedRectangle(x, 194, w, 56, 22);
+        dc.drawText(CX, 222, prompt ? fSub : fTitle, prompt ? "STILL EXERCISING?" : "PAUSED", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
     // --- Post-Session Swipable 3-Page Saved Summary ---
@@ -860,6 +868,29 @@ class BiofeedbackView extends WatchUi.View {
             dc.setColor(Pal.HRM_OK, Graphics.COLOR_TRANSPARENT);
             dc.drawText(CX, 56, fLbl, BreathProtocol.protocolTitle(proto) + " SAVED", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
+            if (proto == BreathProtocol.PROTO_IMST) {
+                var breathsDone = (sum.hasKey(:breaths) && sum[:breaths] != null) ? (sum[:breaths] as Number) : 0;
+                var bDrop = sum[:bestImstDrop] as Number?;
+                var restHrv = sum[:finalRmssd] as Number?;
+                dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
+                dc.drawText(CX, 134, fHero, breathsDone.toString(), Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+                dc.setColor(Pal.POWER_IN, Graphics.COLOR_TRANSPARENT);
+                dc.drawText(CX, 196, fLbl, "LOADED IMST BREATHS", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+
+                dc.setColor(Pal.HAIRLINE, Pal.HAIRLINE);
+                dc.fillRectangle(84, 224, 286, 1);
+                dc.fillRectangle(CX - 1, 240, 2, 108);
+
+                var dStr = (bDrop != null) ? ("-" + (bDrop as Number).toString()) : "--";
+                var rHrvStr = (restHrv != null) ? (restHrv as Number).toString() : "--";
+                drawTwoColStat(dc, 148, 252, "BEST DROP", dStr, "BPM", Pal.EXHALE);
+                drawTwoColStat(dc, 306, 252, "REST HRV", rHrvStr, "MS", Pal.COH_HI);
+
+                dc.setColor(Pal.MUTED, Graphics.COLOR_TRANSPARENT);
+                dc.drawText(CX, 404, fMicro, "SWIPE FOR HR RESPONSE", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+                return;
+            }
+
             var finalHrv = sum[:finalRmssd] as Number?;
             var gain = sum[:rmssdGain] as Number?;
             dc.setColor(Pal.INK, Graphics.COLOR_TRANSPARENT);
@@ -878,18 +909,10 @@ class BiofeedbackView extends WatchUi.View {
 
             var avgCoh = sum[:avgCoherence] as Number?;
             var cohStr = (avgCoh != null) ? ((avgCoh as Number).toString() + "%") : "--";
-
-            if (proto == BreathProtocol.PROTO_IMST) {
-                var bDrop = sum[:bestImstDrop] as Number?;
-                var dStr = (bDrop != null) ? ("-" + (bDrop as Number).toString()) : "--";
-                drawTwoColStat(dc, 148, 252, "BEST DROP", dStr, "BPM", Pal.EXHALE);
-                drawTwoColStat(dc, 306, 252, "DURATION", Fmt.timerMS(sum[:durationSec] as Number), "MIN:SEC", Pal.SUB);
-            } else {
-                var pkRsa = sum[:peakRsa] as Float?;
-                var pkStr = (pkRsa != null) ? (pkRsa as Float).format("%.1f") : "--";
-                drawTwoColStat(dc, 148, 252, "AVG COH", cohStr, "LOCK", coherenceColor(avgCoh));
-                drawTwoColStat(dc, 306, 252, "PEAK ΔHR", pkStr, "BPM", Pal.EXHALE);
-            }
+            var pkRsa = sum[:peakRsa] as Float?;
+            var pkStr = (pkRsa != null) ? (pkRsa as Float).format("%.1f") : "--";
+            drawTwoColStat(dc, 148, 252, "AVG COH", cohStr, "LOCK", coherenceColor(avgCoh));
+            drawTwoColStat(dc, 306, 252, "PEAK ΔHR", pkStr, "BPM", Pal.EXHALE);
 
             dc.setColor(Pal.MUTED, Graphics.COLOR_TRANSPARENT);
             dc.drawText(CX, 404, fMicro, "SWIPE FOR HRV CURVE", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);

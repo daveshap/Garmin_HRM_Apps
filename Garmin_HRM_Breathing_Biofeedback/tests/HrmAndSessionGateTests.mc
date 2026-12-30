@@ -51,12 +51,15 @@ function strictHrm600StartGateBlocksUnconnectedStartAndAllowsLockedStart(logger 
 
     sess.saveSession();
     Test.assertEqual(sess.phase(), BiofeedbackSession.PHASE_SAVED);
+    Test.assertEqual(sess.isSavedAutoExitArmed(), true);
     Test.assertEqual(sess.areRuntimeServicesActive(), false);
     Test.assertEqual(sess.isBeatIntervalListenerActive(), false);
     Test.assertEqual(sess.hrm.isRadioActive(), false);
     Test.assertEqual(sess.hrm.isBleScanning(), false);
     Test.assertEqual(sess.hrm.isAntSearchActive(), false);
 
+    sess.returnToLobby();
+    Test.assertEqual(sess.isSavedAutoExitArmed(), false);
     sess.stopAppServices();
     return true;
 }
@@ -133,17 +136,31 @@ function keepAwakeScreenHoldCapsUnder48sEntersRestAndResetsCleanly(logger as Tes
     sess.startAppServices();
 
     // 1. Lobby fallback HR sanitizer blocks 1-2s BLE 0x2A37 spikes (77 -> 136 -> 78)
-    sess.acceptSanitizedSystemHr(77, 2000);
+    var tHr = System.getTimer();
+    sess.setSystemHrSampleForTest(77, tHr);
     Test.assertEqual(sess.effectiveHeartRate(), 77);
-    sess.acceptSanitizedSystemHr(136, 3000);
+    sess.acceptSanitizedSystemHr(136, tHr + 1000);
     Test.assertEqual(sess.effectiveHeartRate(), 77);
-    sess.acceptSanitizedSystemHr(134, 4000);
+    sess.acceptSanitizedSystemHr(134, tHr + 2000);
     Test.assertEqual(sess.effectiveHeartRate(), 77);
-    sess.acceptSanitizedSystemHr(78, 5000);
+    sess.acceptSanitizedSystemHr(78, tHr + 3000);
     Test.assertEqual(sess.effectiveHeartRate(), 78);
 
-    // 2. Start active session -> keep-awake window starts at t = 10,000 ms
-    sess.hrm.onExternalHrPacket(78, "BLE", 0, 5000);
+    // 1b. Verify fixed protocol duration pill labels match BreathProtocol exactly (no stale 7:30 / 7:00 strings!)
+    sess.setProtocol(BreathProtocol.PROTO_RES_FINDER);
+    Test.assertEqual(sess.lobbyLeftPillLabel().equals("10:00 · 5 STG"), true);
+    sess.setProtocol(BreathProtocol.PROTO_IMST);
+    sess.setImstVariant(BreathProtocol.IMST_CU_5X6);
+    Test.assertEqual(sess.lobbyLeftPillLabel().equals("5x6 · 6:15"), true);
+    sess.setImstVariant(BreathProtocol.IMST_3X10);
+    Test.assertEqual(sess.lobbyLeftPillLabel().equals("3x10 · 3:45"), true);
+    sess.setImstVariant(BreathProtocol.IMST_CONT_30);
+    Test.assertEqual(sess.lobbyLeftPillLabel().equals("1x30 · 2:15"), true);
+    sess.setImstVariant(BreathProtocol.IMST_CU_5X6);
+    sess.setProtocol(BreathProtocol.PROTO_RESONANCE);
+
+    // 2. Start active session -> keep-awake window starts
+    sess.hrm.onExternalHrPacket(78, "BLE", 0, tHr + 3000);
     Test.assertEqual(sess.requestStartFromLobby(), true);
     Test.assertEqual(sess.keepAwakeEnabled(), true);
     Test.assertEqual(sess.isKeepAwakeCoolingDown(), false);
@@ -177,6 +194,23 @@ function keepAwakeScreenHoldCapsUnder48sEntersRestAndResetsCleanly(logger as Tes
     sess.manageScreenKeepAwake(tStart + 112000, BiofeedbackSession.DISPLAY_OFF, BiofeedbackSession.DISPLAY_HIGH_POWER);
     sess.manageScreenKeepAwake(tStart + 120000, BiofeedbackSession.DISPLAY_OFF, BiofeedbackSession.DISPLAY_OFF);
     Test.assertEqual(sess.backlightPulseCountForTest(), offBase);
+
+    // Bug #6 Regression Guard: Past 15 min (900,000 ms) from genuine user start, AOD rest MUST NOT auto-rewake!
+    sess.manageScreenKeepAwake(tStart + 920000, BiofeedbackSession.DISPLAY_HIGH_POWER, BiofeedbackSession.DISPLAY_HIGH_POWER);
+    Test.assertEqual(sess.isKeepAwakeCoolingDown(), true);
+    var capPulses = sess.backlightPulseCountForTest();
+    sess.manageScreenKeepAwake(tStart + 921000, BiofeedbackSession.DISPLAY_LOW_POWER, BiofeedbackSession.DISPLAY_HIGH_POWER);
+    sess.manageScreenKeepAwake(tStart + 930000, BiofeedbackSession.DISPLAY_LOW_POWER, BiofeedbackSession.DISPLAY_LOW_POWER);
+    Test.assertEqual(sess.isKeepAwakeCoolingDown(), true);
+    Test.assertEqual(sess.backlightPulseCountForTest(), capPulses);
+
+    // 15-minute Paused inactivity prompt conserves passive radios & resets cleanly on acknowledge
+    sess.pauseSession();
+    var tp = System.getTimer();
+    Test.assertEqual(sess.checkPausedInactivityForTest(tp + 901000), true);
+    Test.assertEqual(sess.isPausePromptPending(), true);
+    sess.acknowledgeStillExercising();
+    Test.assertEqual(sess.isPausePromptPending(), false);
 
     sess.stopAppServices();
 

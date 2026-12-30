@@ -79,6 +79,9 @@ class CyclingMenuDelegate extends WatchUi.Menu2InputDelegate {
         if (id == :resume) {
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             mSession.resumeSession();
+        } else if (id == :keepPaused) {
+            WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
+            mSession.acknowledgeStillExercising();
         } else if (id == :save) {
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             mSession.saveSession();
@@ -88,11 +91,7 @@ class CyclingMenuDelegate extends WatchUi.Menu2InputDelegate {
         } else if (id == :discard) {
             // ENG-023: switchToView replaces Pause Menu2 with Confirmation so auto-pop returns cleanly
             var msg = WatchUi.loadResource(Rez.Strings.ConfirmDiscard) as String;
-            WatchUi.switchToView(
-                new WatchUi.Confirmation(msg),
-                new CyclingDiscardDelegate(mSession),
-                WatchUi.SLIDE_IMMEDIATE
-            );
+            TouchSwipeRouter.switchToDiscardConfirmation(msg, new CyclingDiscardDelegate(mSession));
         } else if (id == :bikeWeight) {
             WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
             CyclingDelegate.pushBikeWeightMenu(mSession);
@@ -117,23 +116,13 @@ class CyclingMenuDelegate extends WatchUi.Menu2InputDelegate {
 //     single-detent swiping (`1 gesture == 1 page`) without ever swallowing physical UP/DOWN buttons.
 //   - `onSelect()` returns `false` so taps reach coordinate-checked `onTap()` while START reaches `onKey()`.
 class CyclingDelegate extends WatchUi.BehaviorDelegate {
-    public static const DRAG_SWIPE_THRESHOLD_PX = 68;
-    public static const TOUCH_TURN_COOLDOWN_MS  = 450;
-    public static const DRAG_SUPPRESS_WINDOW_MS = 280;
-
     private var mSession as CyclingSession;
-    private var mDragStartX as Number? = null;
-    private var mDragStartY as Number? = null;
-    private var mDragConsumed as Boolean = false;
-    private var mDragSuppressUntilMs as Number? = null;
-    private var mLastTouchDragMs as Number? = null;
-    private var mLastTouchTurnAtMs as Number? = null;
-    private var mLastPhysicalEscMs as Number? = null;
-    private var mLastPhysicalNavMs as Number? = null;
+    private var mRouter as TouchSwipeRouter;
 
     public function initialize(session as CyclingSession) {
         BehaviorDelegate.initialize();
         mSession = session;
+        mRouter = new TouchSwipeRouter();
     }
 
     public function onSelect() as Boolean {
@@ -142,41 +131,19 @@ class CyclingDelegate extends WatchUi.BehaviorDelegate {
 
     public function onKeyPressed(keyEvent as WatchUi.KeyEvent) as Boolean {
         var nowMs = System.getTimer();
-        var key = keyEvent.getKey();
-        if (key == WatchUi.KEY_ESC || key == WatchUi.KEY_LAP) {
-            mLastPhysicalEscMs = nowMs;
-        } else if (key == WatchUi.KEY_UP || key == WatchUi.KEY_DOWN) {
-            mLastPhysicalNavMs = nowMs;
-        }
-        return false;
-    }
-
-    private function isPhysicalKeyRecent(stampMs as Number?, nowMs as Number, windowMs as Number) as Boolean {
-        return stampMs != null && Fmt.elapsedMs(nowMs, stampMs) <= windowMs;
-    }
-
-    private function isDragSuppressActive(nowMs as Number) as Boolean {
-        if (mDragSuppressUntilMs == null) {
-            return false;
-        }
-        var rem = Fmt.elapsedMs(mDragSuppressUntilMs as Number, nowMs);
-        if (rem > 0 && rem <= 1000) {
-            return true;
-        }
-        mDragSuppressUntilMs = null;
+        mSession.notifyUserInteraction(nowMs);
+        mRouter.noteKeyPressed(keyEvent.getKey(), nowMs);
         return false;
     }
 
     public function onBack() as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
 
-        var recentDrag = (mLastTouchDragMs != null && Fmt.elapsedMs(nowMs, mLastTouchDragMs) <= 450);
-        var isPhysicalBack = isPhysicalKeyRecent(mLastPhysicalEscMs, nowMs, 1500) && !recentDrag;
-        mLastPhysicalEscMs = null;
-
-        if (!isPhysicalBack) {
-            if (isDragSuppressActive(nowMs)) {
+        if (!mRouter.consumePhysicalBack(nowMs)) {
+            if (mRouter.isDragSuppressActive(nowMs)) {
                 return true;
             }
             return handleTouchTurn(-1, nowMs);
@@ -200,7 +167,9 @@ class CyclingDelegate extends WatchUi.BehaviorDelegate {
     }
 
     public function onMenu() as Boolean {
-        mSession.notifyUserInteraction(System.getTimer());
+        if (mSession.notifyUserInteraction(System.getTimer())) {
+            return true;
+        }
         var ph = mSession.phase();
         if (ph == CyclingSession.PHASE_SAVED) {
             return true;
@@ -215,12 +184,13 @@ class CyclingDelegate extends WatchUi.BehaviorDelegate {
 
     public function onNextPage() as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
-        if (isPhysicalKeyRecent(mLastPhysicalNavMs, nowMs, 500)) {
-            mLastPhysicalNavMs = null;
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.consumePhysicalNav(nowMs)) {
             return stepPageByDirection(1);
         }
-        if (isDragSuppressActive(nowMs)) {
+        if (mRouter.isDragSuppressActive(nowMs)) {
             return true;
         }
         return handleTouchTurn(1, nowMs);
@@ -228,12 +198,13 @@ class CyclingDelegate extends WatchUi.BehaviorDelegate {
 
     public function onPreviousPage() as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
-        if (isPhysicalKeyRecent(mLastPhysicalNavMs, nowMs, 500)) {
-            mLastPhysicalNavMs = null;
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.consumePhysicalNav(nowMs)) {
             return stepPageByDirection(-1);
         }
-        if (isDragSuppressActive(nowMs)) {
+        if (mRouter.isDragSuppressActive(nowMs)) {
             return true;
         }
         return handleTouchTurn(-1, nowMs);
@@ -266,22 +237,21 @@ class CyclingDelegate extends WatchUi.BehaviorDelegate {
 
     public function handleTouchTurn(dir as Number, nowMs as Number) as Boolean {
         mSession.notifyUserInteraction(nowMs);
-        if (mLastTouchTurnAtMs != null && Fmt.elapsedMs(nowMs, mLastTouchTurnAtMs) < TOUCH_TURN_COOLDOWN_MS) {
+        if (!mRouter.tryStartTouchTurn(nowMs)) {
             return true;
         }
         var ph = mSession.phase();
         var turned = stepPageByDirection(dir);
-        if (turned) {
-            mLastTouchTurnAtMs = nowMs;
-            if (ph != CyclingSession.PHASE_LOBBY) {
-                mSession.hrm.feedbackTick();
-            }
+        if (turned && ph != CyclingSession.PHASE_LOBBY) {
+            mSession.hrm.feedbackTick();
         }
         return turned;
     }
 
     public function onKey(keyEvent as WatchUi.KeyEvent) as Boolean {
-        mSession.notifyUserInteraction(System.getTimer());
+        if (mSession.notifyUserInteraction(System.getTimer())) {
+            return true;
+        }
         var key = keyEvent.getKey();
         if (key == WatchUi.KEY_ENTER || key == WatchUi.KEY_START) {
             var ph = mSession.phase();
@@ -309,65 +279,34 @@ class CyclingDelegate extends WatchUi.BehaviorDelegate {
 
     public function onSwipe(swipeEvent as WatchUi.SwipeEvent) as Boolean {
         var nowMs = System.getTimer();
-        if (isDragSuppressActive(nowMs)) {
+        if (mSession.notifyUserInteraction(nowMs)) {
             return true;
         }
-        var dir = swipeEvent.getDirection();
-        if (dir == WatchUi.SWIPE_UP || dir == WatchUi.SWIPE_LEFT) {
-            return handleTouchTurn(1, nowMs);
+        var res = mRouter.processSwipe(swipeEvent, nowMs);
+        if (res == TouchSwipeRouter.TURN_NEXT || res == TouchSwipeRouter.TURN_PREV) {
+            return handleTouchTurn(res, nowMs);
         }
-        if (dir == WatchUi.SWIPE_DOWN || dir == WatchUi.SWIPE_RIGHT) {
-            return handleTouchTurn(-1, nowMs);
-        }
-        return false;
+        return (res == TouchSwipeRouter.TURN_CONSUMED);
     }
 
     public function onDrag(dragEvent as WatchUi.DragEvent) as Boolean {
         var nowMs = System.getTimer();
-        mLastTouchDragMs = nowMs;
-        var dtype = dragEvent.getType();
-        var coords = dragEvent.getCoordinates();
-        if (dtype == WatchUi.DRAG_TYPE_STOP) {
-            var wasConsumed = mDragConsumed;
-            mDragStartX = null;
-            mDragStartY = null;
-            mDragConsumed = false;
-            if (wasConsumed) {
-                mDragSuppressUntilMs = nowMs + DRAG_SUPPRESS_WINDOW_MS;
-            }
-            return wasConsumed;
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
         }
-        if (coords == null || coords.size() < 2) {
-            return false;
+        var res = mRouter.processDrag(dragEvent, nowMs);
+        if (res == TouchSwipeRouter.TURN_NEXT || res == TouchSwipeRouter.TURN_PREV) {
+            return handleTouchTurn(res, nowMs);
         }
-        if (dtype == WatchUi.DRAG_TYPE_START) {
-            mDragStartX = coords[0];
-            mDragStartY = coords[1];
-            mDragConsumed = false;
-            return false;
-        }
-        if (mDragConsumed || mDragStartX == null || mDragStartY == null) {
-            return mDragConsumed;
-        }
-        var dx = coords[0] - (mDragStartX as Number);
-        var dy = coords[1] - (mDragStartY as Number);
-        var adx = dx.abs();
-        var ady = dy.abs();
-        if (adx >= DRAG_SWIPE_THRESHOLD_PX || ady >= DRAG_SWIPE_THRESHOLD_PX) {
-            mDragConsumed = true;
-            mDragSuppressUntilMs = nowMs + DRAG_SUPPRESS_WINDOW_MS;
-            var step = (ady >= adx)
-                ? ((dy < 0) ? 1 : -1)
-                : ((dx < 0) ? 1 : -1);
-            return handleTouchTurn(step, nowMs);
-        }
-        return false;
+        return (res == TouchSwipeRouter.TURN_CONSUMED);
     }
 
     public function onTap(clickEvent as WatchUi.ClickEvent) as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
-        if (mLastTouchTurnAtMs != null && Fmt.elapsedMs(nowMs, mLastTouchTurnAtMs) < 350) {
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.isTapBlocked(nowMs)) {
             return true;
         }
         var coords = clickEvent.getCoordinates();
@@ -454,10 +393,14 @@ class CyclingDelegate extends WatchUi.BehaviorDelegate {
     }
 
     private function pushPauseMenu() as Void {
-        var menu = new WatchUi.Menu2({:title => mSession.modeName() + " PAUSED"});
+        var title = mSession.isPausePromptPending() ? "STILL EXERCISING?" : (mSession.modeName() + " PAUSED");
+        var menu = new WatchUi.Menu2({:title => title});
         menu.addItem(new WatchUi.MenuItem(
             WatchUi.loadResource(Rez.Strings.MenuResume) as String, null, :resume, null
         ));
+        if (mSession.isPausePromptPending()) {
+            menu.addItem(new WatchUi.MenuItem("Keep Paused", "Reset 15m timer", :keepPaused, null));
+        }
         menu.addItem(new WatchUi.MenuItem(
             WatchUi.loadResource(Rez.Strings.MenuSave) as String, null, :save, null
         ));

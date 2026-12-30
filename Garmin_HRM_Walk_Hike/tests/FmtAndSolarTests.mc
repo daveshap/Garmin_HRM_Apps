@@ -19,8 +19,8 @@ function formattingAndMonotonicTimerGuardsHold(logger as Test.Logger) as Boolean
     Test.assertEqual(Fmt.elapsedMs(-2147482796, 2147483000), 1500);
     // Exact -1 -> 0 wraparound boundary (-500 -> +1000 == +1500 ms)
     Test.assertEqual(Fmt.elapsedMs(1000, -500), 1500);
-    // Null sentinel
-    Test.assertEqual(Fmt.elapsedMs(-800000000, null), -1);
+    // Null sentinel (unified CoreFmt.ELAPSED_UNSET = 2147483647 so `< TIMEOUT` never falsely matches unset)
+    Test.assertEqual(Fmt.elapsedMs(-800000000, null), CoreFmt.ELAPSED_UNSET);
 
     // 8-page avionics formatters (heading, clock split, date, page count)
     Test.assert(Fmt.headingDeg(null) == null);
@@ -46,7 +46,18 @@ function solarHelperRejectsNullIslandAndComputesSunset(logger as Test.Logger) as
     // 2026-12-15 20:00 UTC (3:00 PM EST) in Hillsborough, NC (36.07N, -79.10W, UTC-5)
     var s = SolarHelper.compute(1797364800, 36.07f, -79.10f, -18000);
     Test.assertEqual(s[:sunUp], true);
+    Test.assertEqual(s[:polarState], 0);
     Test.assert((s[:nextMin] as Number) >= 60 && (s[:nextMin] as Number) <= 180);
     Test.assert((s[:setMin] as Number) >= 990 && (s[:setMin] as Number) <= 1050);
+
+    // High-latitude Polar Day (Svalbard 78.2N on June solstice 2026-06-21 12:00 UTC = 1782043200)
+    var sDay = SolarHelper.compute(1782043200, 78.22f, 15.63f, 7200);
+    Test.assertEqual(sDay[:polarState], 1);
+    Test.assertEqual(sDay[:sunUp], true);
+
+    // High-latitude Polar Night (Svalbard 78.2N on Dec solstice 2026-12-21 12:00 UTC = 1797854400)
+    var sNight = SolarHelper.compute(1797854400, 78.22f, 15.63f, 3600);
+    Test.assertEqual(sNight[:polarState], -1);
+    Test.assertEqual(sNight[:sunUp], false);
     return true;
 }

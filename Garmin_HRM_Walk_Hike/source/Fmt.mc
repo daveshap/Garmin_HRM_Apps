@@ -68,64 +68,29 @@ module Fmt {
     const MON_3 = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 
     function round(x as Numeric) as Number {
-        var f = x.toFloat();
-        return (f < 0.0f) ? (f - 0.5f).toNumber() : (f + 0.5f).toNumber();
+        return CoreFmt.round(x);
     }
 
-    // True 32-bit signed wraparound-safe elapsed milliseconds between two System.getTimer() ticks.
-    // CRITICAL GARMIN HARDWARE FACT: `System.getTimer()` returns a signed 32-bit `Number` that
-    // wraps into NEGATIVE values (-2147483648..-1) after 24.85 days of watch uptime!
-    // Never treat negative `startMs` values as "unset" — always use `null` (`Number?`) for unset.
     function elapsedMs(nowMs as Number, startMs as Number?) as Number {
-        if (startMs == null) {
-            return -1;
-        }
-        var diff32 = (nowMs.toLong() - (startMs as Number).toLong()) & 0xFFFFFFFFL;
-        if (diff32 >= 0x80000000L) {
-            // `nowMs` is slightly behind `startMs`; clamp conservatively to 0.
-            return 0;
-        }
-        return diff32.toNumber();
+        return CoreFmt.elapsedMs(nowMs, startMs);
     }
 
-    // Backwards-compatible non-null 2-arg alias (wraparound-safe for both positive & negative uptimes).
     function monotonicDeltaMs(nowMs as Number, prevMs as Number) as Number {
-        return elapsedMs(nowMs, prevMs);
+        return CoreFmt.monotonicDeltaMs(nowMs, prevMs);
     }
 
-    // Wraparound-safe 1-Hz visual pulse toggle from `System.getTimer()`.
     function pulseSecondOn(nowMs as Number) as Boolean {
-        return (((nowMs.toLong() & 0xFFFFFFFFL) / 1000L) % 2L) == 0L;
+        return CoreFmt.pulseSecondOn(nowMs);
     }
 
     // 12450 -> "12,450"
     function thousands(n as Number) as String {
-        var neg = n < 0;
-        var chars = (neg ? -n : n).format("%d").toCharArray();
-        var len = chars.size();
-        var out = "";
-        for (var i = 0; i < len; i++) {
-            if (i > 0 && (len - i) % 3 == 0) {
-                out += ",";
-            }
-            out += chars[i];
-        }
-        return neg ? "-" + out : out;
+        return CoreFmt.thousands(n);
     }
 
     // Elapsed timer in ms -> "42:18" (< 1h) or "1:14:09" (>= 1h).
     function timerHMS(ms as Number?) as String {
-        if (ms == null || ms < 0) {
-            return "0:00";
-        }
-        var totalSec = (ms / 1000).toNumber();
-        var h = (totalSec / 3600).toNumber();
-        var m = ((totalSec % 3600) / 60).toNumber();
-        var s = totalSec % 60;
-        if (h > 0) {
-            return h.format("%d") + ":" + m.format("%02d") + ":" + s.format("%02d");
-        }
-        return m.format("%d") + ":" + s.format("%02d");
+        return CoreFmt.timerHMS(ms);
     }
 
     // Speed in m/s -> "15:24" per mi or km. Suppresses noisy near-zero speeds (< 0.22 m/s).

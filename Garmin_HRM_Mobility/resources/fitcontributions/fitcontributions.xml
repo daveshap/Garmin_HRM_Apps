@@ -1,0 +1,18 @@
+<fitContributions>
+    <fitField id="0" displayInChart="true" sortOrder="0" precision="0"
+        chartTitle="@Strings.FitRomLabel" dataLabel="@Strings.FitRomLabel"
+        unitLabel="@Strings.FitRomUnits" fillColor="#10B981" />
+    <fitField id="1" displayInChart="true" sortOrder="1" precision="0"
+        chartTitle="@Strings.FitFluidLabel" dataLabel="@Strings.FitFluidLabel"
+        unitLabel="@Strings.FitFluidUnits" fillColor="#38BDF8" />
+    <fitField id="2" displayInChart="true" sortOrder="2" precision="0"
+        chartTitle="@Strings.FitTremorLabel" dataLabel="@Strings.FitTremorLabel"
+        unitLabel="@Strings.FitTremorUnits" fillColor="#F59E0B" />
+    <fitField id="3" displayInChart="true" sortOrder="3" precision="0"
+        chartTitle="@Strings.FitHrvLabel" dataLabel="@Strings.FitHrvLabel"
+        unitLabel="@Strings.FitHrvUnits" fillColor="#A78BFA" />
+    <fitField id="4" displayInActivitySummary="true" sortOrder="4" precision="0"
+        dataLabel="@Strings.FitEntropyLabel" unitLabel="@Strings.FitRomUnits" />
+    <fitField id="5" displayInActivitySummary="true" sortOrder="5" precision="0"
+        dataLabel="@Strings.FitPlanesLabel" unitLabel="@Strings.FitRomUnits" />
+</fitContributions>

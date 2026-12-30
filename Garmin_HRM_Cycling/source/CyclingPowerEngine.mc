@@ -26,14 +26,18 @@ class CyclingPowerEngine {
     public static const POWER_SRC_CLIMB_VP = 3; // Gravity-locked climb virtual power ("CLIMB ~W", gravFrac >= 65%)
     public static const POWER_SRC_METER    = 4; // Real ANT+/BLE hardware power meter ("PWR W")
 
-    public static const GRAV_LOCK_MIN_FRAC   = 0.65f;
-    public static const GRAV_LOCK_MIN_GRADE  = 4.0f;
-    public static const GRAV_LOCK_MIN_SPEED  = 1.5f;
-    public static const GRAV_LOCK_SUSTAIN_S  = 5;
-    public static const CHECKPOINT_MIN_SEC   = 30;
-    public static const CHECKPOINT_STEP_SEC  = 60;
-    public static const CHECKPOINT_MIN_WATTS = 80;
-    public static const CHECKPOINT_MIN_HR    = 90;
+    public static const GRAV_LOCK_MIN_FRAC     = 0.65f;
+    public static const GRAV_LOCK_MIN_GRADE    = 4.0f;
+    public static const GRAV_LOCK_MIN_SPEED    = 1.5f;
+    public static const GRAV_LOCK_SUSTAIN_S    = 5;
+    public static const CLIMB_ONSET_SKIP_SEC   = 25;   // Skip first 25s cardiac/VO2 on-kinetics per climb
+    public static const DURABILITY_WARMUP_SEC  = 600;  // 10 min ride warmup before locking opening baseline
+    public static const DURABILITY_MIN_SEP_SEC = 1200; // 20 min separation before penalizing durability ceiling
+    public static const POWER_BAND_TOLERANCE   = 0.20f;// +/-20% wattage match vs opening baseline climb
+    public static const CHECKPOINT_MIN_SEC     = 30;
+    public static const CHECKPOINT_STEP_SEC    = 60;
+    public static const CHECKPOINT_MIN_WATTS   = 80;
+    public static const CHECKPOINT_MIN_HR      = 90;
 
     private static const GRAVITY_G       = 9.80665f;
     private static const DRIVETRAIN_EFF  = 0.97f;
@@ -42,10 +46,11 @@ class CyclingPowerEngine {
     private static const DEM_JUMP_MAX_M  = 6.0f; // Single-second DEM auto-cal jump guard
     private static const PWR_SMOOTH_CAP  = 3;
 
-    // Rider & bike mass + mode physics parameters
+    // Rider & bike mass + mode physics parameters + HR-reserve resting anchor
     private var mMode as Number = MODE_ROAD;
     private var mRiderKg as Float = 78.0f;
     private var mBikeKg as Float = 9.0f;
+    private var mRestingHr as Float = 55.0f;
 
     // Pre-allocated 16-slot circular ring for 15-second barometric grade & 3-second accel (zero heap alloc)
     private var mAltRing as Array<Float>;
@@ -78,17 +83,16 @@ class CyclingPowerEngine {
     private var mClimbWattSum as Float = 0.0f;
     private var mClimbSec as Number = 0;
 
-    // Layer-2 Ride Durability / Max-Tank Ceiling state (100% -> 40% ceiling)
+    // Layer-2 Ride Durability / Max-Tank Ceiling state (100% -> 40% ceiling, HR-Reserve matched)
+    private var mSegOnsetSec as Number = 0;
     private var mSegSec as Number = 0;
     private var mSegWattSum as Float = 0.0f;
     private var mSegHrSum as Float = 0.0f;
-    private var mSegBrSum as Float = 0.0f;
-    private var mSegBrCount as Number = 0;
     private var mSegGapSec as Number = 0;
 
     private var mHasDurabilityBase as Boolean = false;
     private var mBaseEffHr as Float = 0.0f;
-    private var mBaseEffBr as Float? = null;
+    private var mBaseMeanW as Float = 0.0f;
     private var mBaseSetAtActiveSec as Number = 0;
     private var mCheckpointCount as Number = 0;
     private var mDurabilityCapF as Float = 100.0f;
@@ -109,6 +113,14 @@ class CyclingPowerEngine {
         mBikeKg = (bikeKg >= 5.0f && bikeKg <= 30.0f) ? bikeKg : defaultBikeKgForMode(mMode).toFloat();
     }
 
+    public function setRestingHr(bpm as Number?) as Void {
+        if (bpm != null && (bpm as Number) >= 38 && (bpm as Number) <= 90) {
+            mRestingHr = (bpm as Number).toFloat();
+        } else {
+            mRestingHr = 55.0f;
+        }
+    }
+
     public static function defaultBikeKgForMode(mode as Number) as Number {
         if (mode == MODE_GRAVEL) { return 11; }
         if (mode == MODE_MTB) { return 14; }
@@ -117,7 +129,7 @@ class CyclingPowerEngine {
 
     public static function crrForMode(mode as Number) as Float {
         if (mode == MODE_GRAVEL) { return 0.0068f; }
-        if (mode == MODE_MTB) { return 0.0110f; }
+        if (mode == MODE_MTB) { return 0.0200f; }
         return 0.0045f;
     }
 
@@ -162,7 +174,7 @@ class CyclingPowerEngine {
         clearSegmentAccum();
         mHasDurabilityBase = false;
         mBaseEffHr = 0.0f;
-        mBaseEffBr = null;
+        mBaseMeanW = 0.0f;
         mBaseSetAtActiveSec = 0;
         mCheckpointCount = 0;
         mDurabilityCapF = 100.0f;
@@ -187,11 +199,10 @@ class CyclingPowerEngine {
     }
 
     private function clearSegmentAccum() as Void {
+        mSegOnsetSec = 0;
         mSegSec = 0;
         mSegWattSum = 0.0f;
         mSegHrSum = 0.0f;
-        mSegBrSum = 0.0f;
-        mSegBrCount = 0;
         mSegGapSec = 0;
     }
 
@@ -284,8 +295,9 @@ class CyclingPowerEngine {
         if (watts > 1200.0f) { watts = 1200.0f; }
 
         var gravFrac = 0.0f;
-        if (fGrav > 0.0f && fNet > 0.1f) {
-            gravFrac = fGrav / fNet;
+        var fDenom = fGrav + fRoll + fAero.abs() + fAccel.abs();
+        if (fGrav > 0.0f && fDenom > 0.1f) {
+            gravFrac = fGrav / fDenom;
             if (gravFrac < 0.0f) { gravFrac = 0.0f; }
             if (gravFrac > 1.0f) { gravFrac = 1.0f; }
         }
@@ -542,18 +554,21 @@ class CyclingPowerEngine {
     ) as Void {
         if (qualifies && hrBpm != null && (hrBpm as Number) >= CHECKPOINT_MIN_HR) {
             mSegGapSec = 0;
+            // Skip first 25s of climb onset so cardiac/VO2 on-kinetics never skew opening HR-efficiency!
+            if (mSegOnsetSec < CLIMB_ONSET_SKIP_SEC) {
+                mSegOnsetSec += 1;
+                return;
+            }
             mSegSec += 1;
             mSegWattSum += watts;
             mSegHrSum += (hrBpm as Number).toFloat();
-            if (brpm != null && (brpm as Number) > 0) {
-                mSegBrSum += (brpm as Number).toFloat();
-                mSegBrCount += 1;
-            }
             if (mSegSec >= CHECKPOINT_STEP_SEC) {
                 commitDurabilitySegment(activeSeconds);
-                clearSegmentAccum();
+                mSegSec = 0;
+                mSegWattSum = 0.0f;
+                mSegHrSum = 0.0f;
             }
-        } else if (mSegSec > 0) {
+        } else if (mSegSec > 0 || mSegOnsetSec > 0) {
             mSegGapSec += 1;
             // Allow 3s brief switchback/cornering dip without resetting climb segment
             if (mSegGapSec > 3) {
@@ -571,14 +586,20 @@ class CyclingPowerEngine {
         }
         var meanW = mSegWattSum / mSegSec.toFloat();
         var meanHr = mSegHrSum / mSegSec.toFloat();
-        var effHr = meanW / meanHr;
-        var effBr = (mSegBrCount >= 20 && mSegBrSum > 0.0f)
-            ? (meanW / (mSegBrSum / mSegBrCount.toFloat()))
-            : null;
+        // HR-Reserve efficiency W / (HR - HR_rest): removes the non-linear resting-HR offset!
+        var hrReserve = meanHr - mRestingHr;
+        if (hrReserve < 20.0f) {
+            hrReserve = 20.0f;
+        }
+        var effHr = meanW / hrReserve;
 
         if (!mHasDurabilityBase) {
+            // Require >= 10 minutes of ride warmup before locking opening aerobic efficiency baseline
+            if (activeSeconds < DURABILITY_WARMUP_SEC) {
+                return;
+            }
             mBaseEffHr = effHr;
-            mBaseEffBr = effBr;
+            mBaseMeanW = meanW;
             mHasDurabilityBase = true;
             mBaseSetAtActiveSec = activeSeconds;
             mCheckpointCount = 1;
@@ -588,17 +609,17 @@ class CyclingPowerEngine {
             return;
         }
 
-        // Wait at least 5 minutes after opening baseline before counting fatigue drift
-        if ((activeSeconds - mBaseSetAtActiveSec) < 300) {
+        // Wait at least 20 minutes after opening baseline before counting durability fade
+        if ((activeSeconds - mBaseSetAtActiveSec) < DURABILITY_MIN_SEP_SEC) {
             return;
         }
 
-        var retHr = effHr / mBaseEffHr;
-        var retention = retHr;
-        if (mBaseEffBr != null && effBr != null && (mBaseEffBr as Float) > 0.01f) {
-            var retBr = (effBr as Float) / (mBaseEffBr as Float);
-            retention = 0.65f * retHr + 0.35f * retBr;
+        // +/-20% power-band matching: riding Climb #2 much easier/harder than Climb #1 must NOT corrupt durability!
+        if (mBaseMeanW <= 0.0f || (meanW - mBaseMeanW).abs() > (mBaseMeanW * POWER_BAND_TOLERANCE)) {
+            return;
         }
+
+        var retention = effHr / mBaseEffHr;
         if (retention < 0.40f) { retention = 0.40f; }
         if (retention > 1.25f) { retention = 1.25f; }
 

@@ -14,23 +14,13 @@ import Toybox.WatchUi;
 //   - `START/STOP` (`KEY_ENTER`/`KEY_START`) is the sole pause/resume button during runs; `Hold UP`
 //     opens non-pausing Live Run Options; physical `BACK` jumps to Page 1 Cockpit without pausing.
 class FourByFourDelegate extends WatchUi.BehaviorDelegate {
-    public static const DRAG_SWIPE_THRESHOLD_PX = 68;
-    public static const TOUCH_TURN_COOLDOWN_MS  = 450;
-    public static const DRAG_SUPPRESS_WINDOW_MS = 280;
-
     private var mSession as FourByFourSession;
-    private var mDragStartX as Number? = null;
-    private var mDragStartY as Number? = null;
-    private var mDragConsumed as Boolean = false;
-    private var mDragSuppressUntilMs as Number? = null;
-    private var mLastTouchDragMs as Number? = null;
-    private var mLastTouchTurnAtMs as Number? = null;
-    private var mLastPhysicalEscMs as Number? = null;
-    private var mLastPhysicalNavMs as Number? = null;
+    private var mRouter as TouchSwipeRouter;
 
     public function initialize(session as FourByFourSession) {
         BehaviorDelegate.initialize();
         mSession = session;
+        mRouter = new TouchSwipeRouter();
     }
 
     // Always return false so touchscreen taps reach coordinate-checked `onTap()` while physical START reaches `onKey()`.
@@ -42,43 +32,21 @@ class FourByFourDelegate extends WatchUi.BehaviorDelegate {
     // can distinguish genuine hardware buttons from FR965 synthesized touch swipe behaviors!
     public function onKeyPressed(keyEvent as WatchUi.KeyEvent) as Boolean {
         var nowMs = System.getTimer();
-        var key = keyEvent.getKey();
-        if (key == WatchUi.KEY_ESC || key == WatchUi.KEY_LAP) {
-            mLastPhysicalEscMs = nowMs;
-        } else if (key == WatchUi.KEY_UP || key == WatchUi.KEY_DOWN) {
-            mLastPhysicalNavMs = nowMs;
-        }
-        return false;
-    }
-
-    private function isPhysicalKeyRecent(stampMs as Number?, nowMs as Number, windowMs as Number) as Boolean {
-        return stampMs != null && Fmt.elapsedMs(nowMs, stampMs) <= windowMs;
-    }
-
-    private function isDragSuppressActive(nowMs as Number) as Boolean {
-        if (mDragSuppressUntilMs == null) {
-            return false;
-        }
-        var rem = Fmt.elapsedMs(mDragSuppressUntilMs as Number, nowMs);
-        if (rem > 0 && rem <= 1000) {
-            return true;
-        }
-        mDragSuppressUntilMs = null;
+        mSession.notifyUserInteraction(nowMs);
+        mRouter.noteKeyPressed(keyEvent.getKey(), nowMs);
         return false;
     }
 
     // Separates FR965 left-edge touchscreen `SWIPE_RIGHT` (page back, NEVER pauses/exits) from physical `BACK`.
     public function onBack() as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
 
-        var recentDrag = (mLastTouchDragMs != null && Fmt.elapsedMs(nowMs, mLastTouchDragMs) <= 450);
-        var isPhysicalBack = isPhysicalKeyRecent(mLastPhysicalEscMs, nowMs, 1500) && !recentDrag;
-        mLastPhysicalEscMs = null;
-
-        if (!isPhysicalBack) {
+        if (!mRouter.consumePhysicalBack(nowMs)) {
             // Touchscreen SWIPE_RIGHT: step page back cleanly (deduplicated if onDrag already stepped!)
-            if (isDragSuppressActive(nowMs)) {
+            if (mRouter.isDragSuppressActive(nowMs)) {
                 return true;
             }
             return handleTouchTurn(-1, nowMs);
@@ -110,7 +78,9 @@ class FourByFourDelegate extends WatchUi.BehaviorDelegate {
     }
 
     public function onMenu() as Boolean {
-        mSession.notifyUserInteraction(System.getTimer());
+        if (mSession.notifyUserInteraction(System.getTimer())) {
+            return true;
+        }
         var ph = mSession.phase();
         if (ph == FourByFourSession.PHASE_LOBBY) {
             pushLobbyTuneMenu();
@@ -135,12 +105,13 @@ class FourByFourDelegate extends WatchUi.BehaviorDelegate {
 
     public function onNextPage() as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
-        if (isPhysicalKeyRecent(mLastPhysicalNavMs, nowMs, 500)) {
-            mLastPhysicalNavMs = null;
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.consumePhysicalNav(nowMs)) {
             return stepByDirection(1);
         }
-        if (isDragSuppressActive(nowMs)) {
+        if (mRouter.isDragSuppressActive(nowMs)) {
             return true;
         }
         return handleTouchTurn(1, nowMs);
@@ -148,12 +119,13 @@ class FourByFourDelegate extends WatchUi.BehaviorDelegate {
 
     public function onPreviousPage() as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
-        if (isPhysicalKeyRecent(mLastPhysicalNavMs, nowMs, 500)) {
-            mLastPhysicalNavMs = null;
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.consumePhysicalNav(nowMs)) {
             return stepByDirection(-1);
         }
-        if (isDragSuppressActive(nowMs)) {
+        if (mRouter.isDragSuppressActive(nowMs)) {
             return true;
         }
         return handleTouchTurn(-1, nowMs);
@@ -187,22 +159,21 @@ class FourByFourDelegate extends WatchUi.BehaviorDelegate {
     // Single-detent touch page turner: guarantees 1 swipe = 1 page across all active & saved pages.
     public function handleTouchTurn(dir as Number, nowMs as Number) as Boolean {
         mSession.notifyUserInteraction(nowMs);
-        if (mLastTouchTurnAtMs != null && Fmt.elapsedMs(nowMs, mLastTouchTurnAtMs) < TOUCH_TURN_COOLDOWN_MS) {
+        if (!mRouter.tryStartTouchTurn(nowMs)) {
             return true;
         }
         var ph = mSession.phase();
         var turned = stepByDirection(dir);
-        if (turned) {
-            mLastTouchTurnAtMs = nowMs;
-            if (ph != FourByFourSession.PHASE_LOBBY) {
-                mSession.hrm.feedbackTick();
-            }
+        if (turned && ph != FourByFourSession.PHASE_LOBBY) {
+            mSession.hrm.feedbackTick();
         }
         return turned;
     }
 
     public function onKey(keyEvent as WatchUi.KeyEvent) as Boolean {
-        mSession.notifyUserInteraction(System.getTimer());
+        if (mSession.notifyUserInteraction(System.getTimer())) {
+            return true;
+        }
         var key = keyEvent.getKey();
         if (key == WatchUi.KEY_ENTER || key == WatchUi.KEY_START) {
             var ph = mSession.phase();
@@ -239,8 +210,10 @@ class FourByFourDelegate extends WatchUi.BehaviorDelegate {
 
     public function onTap(clickEvent as WatchUi.ClickEvent) as Boolean {
         var nowMs = System.getTimer();
-        mSession.notifyUserInteraction(nowMs);
-        if (mLastTouchTurnAtMs != null && Fmt.elapsedMs(nowMs, mLastTouchTurnAtMs) < 350) {
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
+        }
+        if (mRouter.isTapBlocked(nowMs)) {
             return true;
         }
         var coords = clickEvent.getCoordinates();
@@ -321,86 +294,54 @@ class FourByFourDelegate extends WatchUi.BehaviorDelegate {
 
     public function onSwipe(swipeEvent as WatchUi.SwipeEvent) as Boolean {
         var nowMs = System.getTimer();
-        if (isDragSuppressActive(nowMs)) {
+        if (mSession.notifyUserInteraction(nowMs)) {
             return true;
         }
-        var dir = swipeEvent.getDirection();
-        if (dir == WatchUi.SWIPE_UP || dir == WatchUi.SWIPE_LEFT) {
+        var act = mRouter.processSwipe(swipeEvent, nowMs);
+        if (act == TouchSwipeRouter.TURN_NEXT) {
             return handleTouchTurn(1, nowMs);
         }
-        if (dir == WatchUi.SWIPE_DOWN || dir == WatchUi.SWIPE_RIGHT) {
+        if (act == TouchSwipeRouter.TURN_PREV) {
             return handleTouchTurn(-1, nowMs);
         }
-        return false;
+        return (act == TouchSwipeRouter.TURN_CONSUMED);
     }
 
     public function onDrag(dragEvent as WatchUi.DragEvent) as Boolean {
         var nowMs = System.getTimer();
-        mLastTouchDragMs = nowMs;
-        var type = dragEvent.getType();
-        var coords = dragEvent.getCoordinates();
-        if (type == WatchUi.DRAG_TYPE_STOP) {
-            var wasConsumed = mDragConsumed;
-            mDragStartX = null;
-            mDragStartY = null;
-            mDragConsumed = false;
-            if (wasConsumed) {
-                // Time-bounded suppression window (280 ms): eats trailing synthetic swipe, NEVER future buttons!
-                mDragSuppressUntilMs = nowMs + DRAG_SUPPRESS_WINDOW_MS;
-            }
-            return wasConsumed;
+        if (mSession.notifyUserInteraction(nowMs)) {
+            return true;
         }
-        if (coords == null || coords.size() < 2) {
-            return false;
+        var act = mRouter.processDrag(dragEvent, nowMs);
+        if (act == TouchSwipeRouter.TURN_NEXT) {
+            return handleTouchTurn(1, nowMs);
         }
-        if (type == WatchUi.DRAG_TYPE_START) {
-            mDragStartX = coords[0];
-            mDragStartY = coords[1];
-            mDragConsumed = false;
-            return false;
+        if (act == TouchSwipeRouter.TURN_PREV) {
+            return handleTouchTurn(-1, nowMs);
         }
-        if (mDragConsumed || mDragStartX == null || mDragStartY == null) {
-            return mDragConsumed;
-        }
-        var dx = coords[0] - (mDragStartX as Number);
-        var dy = coords[1] - (mDragStartY as Number);
-        var adx = dx.abs();
-        var ady = dy.abs();
-        if (adx >= DRAG_SWIPE_THRESHOLD_PX || ady >= DRAG_SWIPE_THRESHOLD_PX) {
-            mDragConsumed = true;
-            mDragSuppressUntilMs = nowMs + DRAG_SUPPRESS_WINDOW_MS;
-            if (ady >= adx) {
-                return handleTouchTurn((dy < 0) ? 1 : -1, nowMs);
-            }
-            return handleTouchTurn((dx < 0) ? 1 : -1, nowMs);
-        }
-        return false;
+        return (act == TouchSwipeRouter.TURN_CONSUMED);
     }
 
     public function simulateTouchSwipeRightForTest(nowMs as Number) as Boolean {
-        mLastPhysicalEscMs = null;
-        mLastTouchDragMs = nowMs - 20;
         return onBack();
     }
 
     public function simulateSlowDragThenPhysicalKeyForTest(nowMs as Number) as Void {
-        // Simulate a slow drag (>250ms, no trailing swipe) followed 2s later by physical DOWN press
-        mDragStartX = 227;
-        mDragStartY = 340;
-        mDragConsumed = true;
-        mDragSuppressUntilMs = nowMs + DRAG_SUPPRESS_WINDOW_MS;
+        // Simulate a slow drag followed 2s later by physical DOWN press
+        mRouter.simulateDragThenTrailingSwipeForTest(227, 340, 227, 220, nowMs);
         handleTouchTurn(1, nowMs);
-        mDragStartX = null;
-        mDragStartY = null;
-        mDragConsumed = false;
-        mLastPhysicalNavMs = nowMs + 2000;
+        mRouter.noteKeyPressed(WatchUi.KEY_DOWN, System.getTimer());
     }
 
     // --- Menus ---
 
     public function pushPauseMenu() as Void {
-        var menu = new WatchUi.Menu2({ :title => "Paused" });
+        var title = mSession.isPausePromptPending() ? "Still Exercising?" : "Paused";
+        var menu = new WatchUi.Menu2({ :title => title });
         menu.addItem(new WatchUi.MenuItem(WatchUi.loadResource(Rez.Strings.MenuResume) as String, null, :resume, null));
+        if (mSession.isPausePromptPending()) {
+            menu.addItem(new WatchUi.MenuItem("Keep Paused", "Reset 15m timer", :keepPaused, null));
+        }
         menu.addItem(new WatchUi.MenuItem(WatchUi.loadResource(Rez.Strings.MenuSave) as String, null, :save, null));
         if (!mSession.hrm.isConnected()) {
             menu.addItem(new WatchUi.MenuItem(WatchUi.loadResource(Rez.Strings.MenuReconnect) as String, "Tap to sync", :reconnect, null));
@@ -477,6 +418,9 @@ class FourByFourPauseMenuDelegate extends WatchUi.Menu2InputDelegate {
         if (id == :resume) {
             WatchUi.popView(WatchUi.SLIDE_DOWN);
             mSession.resumeSession();
+        } else if (id == :keepPaused) {
+            WatchUi.popView(WatchUi.SLIDE_DOWN);
+            mSession.acknowledgeStillExercising();
         } else if (id == :save) {
             WatchUi.popView(WatchUi.SLIDE_DOWN);
             mSession.saveSession();
@@ -497,12 +441,7 @@ class FourByFourPauseMenuDelegate extends WatchUi.Menu2InputDelegate {
                 : ((md == IntervalEngine.MODE_HILL_INTERVALS)
                     ? "Discard hill intervals?"
                     : (WatchUi.loadResource(Rez.Strings.ConfirmDiscard) as String));
-            // switchToView replaces Pause Menu2 cleanly so Confirmation's auto-pop needs zero manual popView!
-            WatchUi.switchToView(
-                new WatchUi.Confirmation(prompt),
-                new FourByFourDiscardConfirmDelegate(mSession),
-                WatchUi.SLIDE_IMMEDIATE
-            );
+            TouchSwipeRouter.switchToDiscardConfirmation(prompt, new FourByFourDiscardConfirmDelegate(mSession));
         }
     }
 

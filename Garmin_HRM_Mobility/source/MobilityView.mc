@@ -164,14 +164,23 @@ class MobilityView extends WatchUi.View {
         var topTxt = "NEED HRM 600";
         var topCol = Pal.AOD_AMBER;
         if (ph == MobilitySession.PHASE_LOBBY) {
-            topTxt = connected ? "HRM 600 READY" : "CHECK HRM 600";
-            topCol = connected ? Pal.AOD_GREEN : Pal.AOD_AMBER;
+            if (mSession.isLobbySleeping()) {
+                topTxt = "SLEEPING";
+                topCol = Pal.AOD_SUB;
+            } else {
+                topTxt = connected ? "HRM 600 READY" : "CHECK HRM 600";
+                topCol = connected ? Pal.AOD_GREEN : Pal.AOD_AMBER;
+            }
         } else if (ph == MobilitySession.PHASE_PAUSED) {
-            topTxt = "PAUSED";
+            topTxt = mSession.isPausePromptPending() ? "STILL GOING?" : "PAUSED";
             topCol = Pal.AOD_AMBER;
         } else if (mSession.engine.isHolding()) {
             var rs = mSession.engine.releaseState();
-            topTxt = (rs == MobilityEngine.RELEASE_RELEASING) ? "RELEASING" : ((rs == MobilityEngine.RELEASE_GUARDING) ? "SOFTEN" : "HOLDING");
+            topTxt = (rs == MobilityEngine.RELEASE_RELEASING)
+                ? "RELEASING"
+                : ((rs == MobilityEngine.RELEASE_ISO_LOAD)
+                    ? "ISO LOAD"
+                    : ((rs == MobilityEngine.RELEASE_GUARDING) ? "SOFTEN" : "HOLDING"));
             topCol = (rs == MobilityEngine.RELEASE_RELEASING)
                 ? Pal.AOD_GREEN
                 : ((rs == MobilityEngine.RELEASE_GUARDING) ? Pal.AOD_AMBER : Pal.AOD_CYAN);
@@ -184,7 +193,9 @@ class MobilityView extends WatchUi.View {
         dc.drawText(CX + ox, 134 + oy, fTitle, topTxt, Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
 
         var centerStr = "--";
-        if (ph == MobilitySession.PHASE_ACTIVE) {
+        if (ph == MobilitySession.PHASE_LOBBY && mSession.isLobbySleeping()) {
+            centerStr = "TAP";
+        } else if (ph == MobilitySession.PHASE_ACTIVE) {
             if (mSession.engine.isHolding()) {
                 centerStr = mSession.engine.currentHoldSeconds().toString() + "s";
             } else {
@@ -317,7 +328,16 @@ class MobilityView extends WatchUi.View {
         var bY = 328;
         var bW = 224;
         var bH = 64;
-        if (connected) {
+        var sleeping = mSession.isLobbySleeping();
+        if (sleeping) {
+            dc.setColor(Pal.CARD, Pal.CARD);
+            dc.fillRoundedRectangle(bX, bY, bW, bH, 26);
+            dc.setPenWidth(2);
+            dc.setColor(Pal.SUB, Graphics.COLOR_TRANSPARENT);
+            dc.drawRoundedRectangle(bX, bY, bW, bH, 26);
+            dc.setColor(Pal.SUB, Graphics.COLOR_TRANSPARENT);
+            dc.drawText(CX, bY + 32, fSub, "TAP TO WAKE", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        } else if (connected) {
             dc.setColor(Pal.HRM_OK, Pal.HRM_OK);
             dc.fillRoundedRectangle(bX, bY, bW, bH, 26);
             dc.setColor(Pal.BG, Graphics.COLOR_TRANSPARENT);
@@ -595,6 +615,8 @@ class MobilityView extends WatchUi.View {
             var topTag = "HOLDING";
             if (rs == MobilityEngine.RELEASE_RELEASING) {
                 topTag = "RELEASING";
+            } else if (rs == MobilityEngine.RELEASE_ISO_LOAD) {
+                topTag = "ISO LOAD";
             } else if (rs == MobilityEngine.RELEASE_GUARDING) {
                 topTag = "SOFTEN";
             }
@@ -905,10 +927,13 @@ class MobilityView extends WatchUi.View {
     }
 
     private function drawPausedPill(dc as Dc) as Void {
+        var prompt = mSession.isPausePromptPending();
+        var w = prompt ? 236 : 140;
+        var x = CX - (w / 2);
         dc.setColor(Pal.HRM_WARN, Pal.HRM_WARN);
-        dc.fillRoundedRectangle(157, 72, 140, 30, 14);
+        dc.fillRoundedRectangle(x, 72, w, 30, 14);
         dc.setColor(Pal.BG, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(CX, 87, fMicro, "PAUSED", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawText(CX, 87, fMicro, prompt ? "STILL EXERCISING?" : "PAUSED", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
 
     // --- Post-Session 3-Page Swipable Mobility & Autonomic Release Summary ---
@@ -1064,6 +1089,7 @@ class MobilityView extends WatchUi.View {
 
     private function releaseColor(rs as Number) as Number {
         if (rs == MobilityEngine.RELEASE_RELEASING) { return Pal.ROM_HI; }
+        if (rs == MobilityEngine.RELEASE_ISO_LOAD) { return Pal.TRANS; }
         if (rs == MobilityEngine.RELEASE_GUARDING) { return Pal.HRM_WARN; }
         return Pal.FLOW;
     }

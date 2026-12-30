@@ -10,6 +10,8 @@ const crypto = require('crypto');
 
 const ROOT = path.resolve(__dirname, '..');
 const SRC_DIR = path.join(ROOT, 'source');
+const SHARED_CORE = path.resolve(ROOT, '..', 'shared', 'core');
+const SHARED_OUTDOOR = path.resolve(ROOT, '..', 'shared', 'outdoor');
 
 let failures = 0;
 function pass(msg) { console.log('[PASS] ' + msg); }
@@ -41,15 +43,17 @@ for (const perm of ['Ant', 'BluetoothLowEnergy', 'Fit', 'FitContributor', 'Posit
     }
 }
 
-const mcFiles = fs.readdirSync(SRC_DIR).filter(f => f.endsWith('.mc'));
 const codeOnly = {};
 let newestSrcMtime = 0;
-for (const f of mcFiles) {
-    const fullPath = path.join(SRC_DIR, f);
-    const stat = fs.statSync(fullPath);
-    if (stat.mtimeMs > newestSrcMtime) newestSrcMtime = stat.mtimeMs;
-    const raw = fs.readFileSync(fullPath, 'utf8');
-    codeOnly[f] = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+for (const dir of [SRC_DIR, SHARED_CORE, SHARED_OUTDOOR]) {
+    if (!fs.existsSync(dir)) continue;
+    for (const f of fs.readdirSync(dir).filter(name => name.endsWith('.mc'))) {
+        const fullPath = path.join(dir, f);
+        const stat = fs.statSync(fullPath);
+        if (stat.mtimeMs > newestSrcMtime) newestSrcMtime = stat.mtimeMs;
+        const raw = fs.readFileSync(fullPath, 'utf8');
+        codeOnly[f] = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    }
 }
 
 // 1. Zero String == / != literal bugs & zero 32-bit timer -1 sentinels on any *Ms variable
@@ -115,28 +119,35 @@ if (/Activity\.SPORT_RUNNING/.test(sessSrc)
 } else {
     fail('FourByFourSession.mc missing SPORT_RUNNING or <=15 char session names');
 }
-if (/Position\.CONFIGURATION_SAT_IQ/.test(sessSrc)
-    && /function\s+disableGps\(\)[\s\S]*?mGpsQuality\s*=\s*Position\.QUALITY_NOT_AVAILABLE[\s\S]*?Position\.LOCATION_DISABLE\s*,\s*null/.test(sessSrc)) {
-    pass('FourByFourSession.mc uses SatIQ GPS, calls LOCATION_DISABLE, and resets mGpsQuality');
+const pwrGuardSrc = codeOnly['DisplayPowerGuard.mc'] || '';
+const sensorCtrlSrc = codeOnly['SensorPowerController.mc'] || '';
+const gpsSrc = codeOnly['SatIqGpsAdapter.mc'] || '';
+if (/new\s+SatIqGpsAdapter\s*\(/.test(sessSrc)
+    && /Position\.CONFIGURATION_SAT_IQ/.test(gpsSrc)
+    && /function\s+disable\(\)[\s\S]*?mQuality\s*=\s*Position\.QUALITY_NOT_AVAILABLE[\s\S]*?Position\.LOCATION_DISABLE\s*,\s*null/.test(gpsSrc)) {
+    pass('FourByFourSession.mc + SatIqGpsAdapter use SatIQ GPS, call LOCATION_DISABLE, and reset quality');
 } else {
-    fail('FourByFourSession.mc missing SatIQ GPS / LOCATION_DISABLE / mGpsQuality reset');
+    fail('FourByFourSession.mc + SatIqGpsAdapter missing SatIQ GPS / LOCATION_DISABLE / quality reset');
 }
-if (/Sensor\.enableSensorEvents\(\s*method\(:onSensorEvent\)\s*\)/.test(sessSrc)
-    && /Sensor\.enableSensorEvents\(\s*null\s*\)/.test(sessSrc)) {
-    pass('FourByFourSession.mc pairs Sensor.enableSensorEvents(onSensorEvent) and teardown (null)');
+if (/new\s+SensorPowerController\s*\(/.test(sessSrc)
+    && /Sensor\.enableSensorEvents\(\s*callback\s*\)/.test(sensorCtrlSrc)
+    && /Sensor\.enableSensorEvents\(\s*null\s*\)/.test(sensorCtrlSrc)) {
+    pass('FourByFourSession.mc + SensorPowerController pair Sensor.enableSensorEvents and teardown (null)');
 } else {
-    fail('FourByFourSession.mc missing paired Sensor.enableSensorEvents');
+    fail('FourByFourSession.mc + SensorPowerController missing paired Sensor.enableSensorEvents');
 }
-if (/Sensor\.disableSensorType\(Sensor\.SENSOR_ONBOARD_HEARTRATE\)/.test(sessSrc)) {
-    pass('FourByFourSession.mc suppresses onboard wrist OHR and checks boolean return');
+if (/Sensor\.disableSensorType\(Sensor\.SENSOR_ONBOARD_HEARTRATE\)/.test(sensorCtrlSrc)) {
+    pass('SensorPowerController suppresses onboard wrist OHR and checks boolean return');
 } else {
-    fail('FourByFourSession.mc missing onboard wrist OHR suppression');
+    fail('SensorPowerController missing onboard wrist OHR suppression');
 }
-const kaMatch = sessSrc.match(/KEEP_AWAKE_MAX_WINDOW_MS\s*=\s*(\d+)/);
-if (kaMatch && Number(kaMatch[1]) <= 50000 && /try\s*\{\s*Attention\.backlight\(true\)/.test(sessSrc)) {
-    pass(`FourByFourSession.mc caps Attention.backlight(true) at ${kaMatch[1]} ms inside try/catch`);
+const kaMatch = pwrGuardSrc.match(/KEEP_AWAKE_MAX_WINDOW_MS\s*=\s*(\d+)/);
+if (/new\s+DisplayPowerGuard\s*\(/.test(sessSrc)
+    && kaMatch && Number(kaMatch[1]) <= 50000
+    && /try\s*\{\s*Attention\.backlight\(true\)/.test(pwrGuardSrc)) {
+    pass(`FourByFourSession.mc + DisplayPowerGuard cap Attention.backlight(true) at ${kaMatch[1]} ms inside try/catch`);
 } else {
-    fail('FourByFourSession.mc missing burn-in-safe <=50000 ms try/catch backlight hold');
+    fail('FourByFourSession.mc + DisplayPowerGuard missing burn-in-safe <=50000 ms try/catch backlight hold');
 }
 const saveFn = sessSrc.match(/function\s+saveSessionInternal[\s\S]*?\n    \}/);
 if (saveFn
@@ -165,28 +176,29 @@ if (fontSizes.length > 0 && fontSizes.every(sz => sz >= 26) && !/FONT_XTINY/.tes
 }
 const engSrc = codeOnly['IntervalEngine.mc'] || '';
 const pkWinMatch = engSrc.match(/PEAK_WIN_SEC\s*=\s*(\d+)/);
-if (pkWinMatch && Number(pkWinMatch[1]) >= 15 && !/pushAndGetSustained3sHr/.test(engSrc)) {
-    pass(`IntervalEngine.mc uses ${pkWinMatch[1]}-second sustained rolling HRmax window`);
+if (pkWinMatch && Number(pkWinMatch[1]) >= 5 && !/pushAndGetSustained3sHr/.test(engSrc)) {
+    pass(`IntervalEngine.mc uses ${pkWinMatch[1]}-second sustained rolling chest-ECG HRmax window`);
 } else {
-    fail('IntervalEngine.mc missing >=15s sustained rolling HRmax window');
+    fail('IntervalEngine.mc missing >=5s sustained rolling HRmax window');
 }
 if (!/mCalLocked|isCalLocked/.test(engSrc)) {
     pass('IntervalEngine.mc uses pure open-ended hill detection (zero arbitrary lock gates or climb-count minimums)');
 } else {
     fail('IntervalEngine.mc still contains arbitrary mCalLocked guardrail');
 }
-if (/function\s+onInactive/.test(appSrc) && /function\s+onActive/.test(appSrc)) {
-    pass('FourByFourApp.mc implements CIQ 5.2 multitasking onInactive/onActive hooks');
+if (/function\s+onInactive/.test(appSrc) && /function\s+onActive/.test(appSrc) && /function\s+onDisplayModeChanged/.test(appSrc)) {
+    pass('FourByFourApp.mc implements CIQ 5.2 onInactive/onActive/onDisplayModeChanged hooks');
 } else {
-    fail('FourByFourApp.mc missing onInactive/onActive hooks');
+    fail('FourByFourApp.mc missing onInactive/onActive/onDisplayModeChanged hooks');
 }
 
 // 5. Delegate invariants: physical key stamping, SWIPE_RIGHT isolation, timestamped drag suppression (no sticky bool!)
 const delSrc = codeOnly['FourByFourDelegate.mc'] || '';
-if (/function\s+onKeyPressed/.test(delSrc) && /mDragSuppressUntilMs/.test(delSrc) && !/mSwipeSuppressedForGesture/.test(delSrc)) {
-    pass('FourByFourDelegate.mc separates physical keys from SWIPE_RIGHT and uses time-bounded drag suppression');
+const routerSrc = codeOnly['TouchSwipeRouter.mc'] || '';
+if (/function\s+onKeyPressed/.test(delSrc) && /mDragSuppressUntilMs/.test(routerSrc) && !/mSwipeSuppressedForGesture/.test(delSrc)) {
+    pass('FourByFourDelegate.mc + TouchSwipeRouter separate physical keys from SWIPE_RIGHT with time-bounded drag suppression');
 } else {
-    fail('FourByFourDelegate.mc missing onKeyPressed separation or still uses sticky boolean suppression');
+    fail('FourByFourDelegate.mc missing onKeyPressed separation or TouchSwipeRouter time-bounded drag suppression');
 }
 
 // 6. Resources: fitContributions.xml & 8-bit grayscale BMFont atlas

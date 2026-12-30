@@ -23,17 +23,9 @@ class BiofeedbackEngine {
     public static const WAVE_CAPACITY = 72;
     public static const WAVE_MISSING = -1;
 
-    // 5-beat median spike-rejection ring + anti-harmonic split-beat recombiner + 3-beat display smoother
-    private var mRecentRr as Array<Number>;
-    private var mSortTmp as Array<Number>;
-    private var mRecentCount as Number = 0;
-    private var mRecentHead as Number = 0;
+    // Shared anti-harmonic 3-layer split-beat R-R filter + 3-beat display smoother
+    private var mRrFilter as RrArtifactFilter;
     private var mPrevValidRr as Number? = null;
-    private var mConsecutiveRejects as Number = 0;
-    private var mLastRejectedRr as Number? = null;
-    private var mPendingShortRr as Number? = null;
-    private var mPendingShortAtMs as Number? = null;
-    private var mConsecutiveRecombines as Number = 0;
     private var mMed3Rr as Array<Number>;
     private var mMed3Count as Number = 0;
     private var mMed3Head as Number = 0;
@@ -58,8 +50,11 @@ class BiofeedbackEngine {
     private var mBpmSum as Float = 0.0f;
     private var mBpmCount as Number = 0;
 
-    // Per-breath-cycle RSA Peak-to-Trough Swing (ΔHR)
+    // Per-breath-cycle RSA Peak-to-Trough Swing (ΔHR) with stage-boundary ownership
     private var mActiveCycleIdx as Number = -1;
+    private var mActiveCycleStageIdx as Number = -1;
+    private var mActiveCycleIsScored as Boolean = false;
+    private var mLastObservedStageIdx as Number = -1;
     private var mCycleBeats as Number = 0;
     private var mCycleMinBpm as Float = 999.0f;
     private var mCycleMaxBpm as Float = 0.0f;
@@ -69,24 +64,29 @@ class BiofeedbackEngine {
     private var mRsaCount as Number = 0;
     private var mPeakRsaBpm as Float = 0.0f;
 
-    // Rolling 28-beat 2x2 OLS Quadrature Coherence buffer
+    // Rolling 28-beat 2x2 OLS Quadrature Coherence + Harmonic RSA Amplitude buffer
     private var mCohBpm as Array<Float>;
     private var mCohCos as Array<Float>;
     private var mCohSin as Array<Float>;
     private var mCohCount as Number = 0;
     private var mCohHead as Number = 0;
     private var mLiveCoherencePct as Number? = null;
+    private var mLiveHarmonicAmp as Float? = null;
     private var mCohSum as Number = 0;
     private var mCohTicks as Number = 0;
 
     // 5-stage Personal Resonance Finder accumulators (6.5, 6.0, 5.5, 5.0, 4.5 br/min)
     private var mStageRsaSum as Array<Float>;
     private var mStageRsaCount as Array<Number>;
+    private var mStageHarmSum as Array<Float>;
+    private var mStageHarmCount as Array<Number>;
     private var mStageCohSum as Array<Number>;
     private var mStageCohCount as Array<Number>;
 
-    // IMST inter-set recovery tracking
+    // IMST inter-set recovery & Mueller-maneuver HRV washout guard
+    private var mIsImstMode as Boolean = false;
     private var mWasImstRest as Boolean = false;
+    private var mImstRestSec as Number = 0;
     private var mImstSetEndBpm as Float? = null;
     private var mImstRestMinBpm as Float? = null;
     private var mLastImstDropBpm as Number? = null;
@@ -99,8 +99,7 @@ class BiofeedbackEngine {
     private var mWaveHead as Number = 0;
 
     public function initialize() {
-        mRecentRr = new Array<Number>[5];
-        mSortTmp = new Array<Number>[5];
+        mRrFilter = new RrArtifactFilter(0.34f, 0.26f, 1400.0f);
         mMed3Rr = new Array<Number>[3];
         mDiffSqRing = new Array<Float>[RMSSD_WINDOW];
         mCohBpm = new Array<Float>[COH_WINDOW];
@@ -108,6 +107,8 @@ class BiofeedbackEngine {
         mCohSin = new Array<Float>[COH_WINDOW];
         mStageRsaSum = new Array<Float>[5];
         mStageRsaCount = new Array<Number>[5];
+        mStageHarmSum = new Array<Float>[5];
+        mStageHarmCount = new Array<Number>[5];
         mStageCohSum = new Array<Number>[5];
         mStageCohCount = new Array<Number>[5];
         mWaveLungPct = new Array<Number>[WAVE_CAPACITY];
@@ -115,12 +116,17 @@ class BiofeedbackEngine {
         reset();
     }
 
+    public function setImstMode(isImst as Boolean) as Void {
+        mIsImstMode = isImst;
+    }
+
     public function reset() as Void {
+        mRrFilter.reset();
         for (var i = 0; i < 5; i++) {
-            mRecentRr[i] = 0;
-            mSortTmp[i] = 0;
             mStageRsaSum[i] = 0.0f;
             mStageRsaCount[i] = 0;
+            mStageHarmSum[i] = 0.0f;
+            mStageHarmCount[i] = 0;
             mStageCohSum[i] = 0;
             mStageCohCount[i] = 0;
         }
@@ -140,14 +146,7 @@ class BiofeedbackEngine {
         for (var m = 0; m < 3; m++) {
             mMed3Rr[m] = 0;
         }
-        mRecentCount = 0;
-        mRecentHead = 0;
         mPrevValidRr = null;
-        mConsecutiveRejects = 0;
-        mLastRejectedRr = null;
-        mPendingShortRr = null;
-        mPendingShortAtMs = null;
-        mConsecutiveRecombines = 0;
         mMed3Count = 0;
         mMed3Head = 0;
         mLastRrAtMs = null;
@@ -169,6 +168,9 @@ class BiofeedbackEngine {
         mBpmCount = 0;
 
         mActiveCycleIdx = -1;
+        mActiveCycleStageIdx = -1;
+        mActiveCycleIsScored = false;
+        mLastObservedStageIdx = -1;
         mCycleBeats = 0;
         mCycleMinBpm = 999.0f;
         mCycleMaxBpm = 0.0f;
@@ -181,10 +183,13 @@ class BiofeedbackEngine {
         mCohCount = 0;
         mCohHead = 0;
         mLiveCoherencePct = null;
+        mLiveHarmonicAmp = null;
         mCohSum = 0;
         mCohTicks = 0;
 
+        mIsImstMode = false;
         mWasImstRest = false;
+        mImstRestSec = 0;
         mImstSetEndBpm = null;
         mImstRestMinBpm = null;
         mLastImstDropBpm = null;
@@ -192,6 +197,15 @@ class BiofeedbackEngine {
 
         mWaveCount = 0;
         mWaveHead = 0;
+    }
+
+    public function onStreamGap() as Void {
+        mRrFilter.onStreamGap();
+        mPrevValidRr = null;
+    }
+
+    public function hasFreshRrStream(nowMs as Number) as Boolean {
+        return mRrFilter.hasFreshStream(nowMs, RR_STALE_MS);
     }
 
     // Ingests raw 1-ms beat-to-beat R-R intervals aligned to current pacer phase.
@@ -210,106 +224,36 @@ class BiofeedbackEngine {
 
         if (mLastRrAtMs != null && Fmt.elapsedMs(nowMs, mLastRrAtMs) > 4500) {
             // Re-acquire cardiac baseline cleanly after a multi-second strap contact gap
+            mRrFilter.reset();
             mPrevValidRr = null;
-            mRecentCount = 0;
-            mRecentHead = 0;
-            mConsecutiveRejects = 0;
-            mLastRejectedRr = null;
-            mPendingShortRr = null;
-            mPendingShortAtMs = null;
-            mConsecutiveRecombines = 0;
             mMed3Count = 0;
             mMed3Head = 0;
         }
 
+        // Flush 28-beat coherence ring cleanly whenever Resonance Finder advances to a new stage!
+        if (!mIsImstMode && mLastObservedStageIdx >= 0 && stageIdx != mLastObservedStageIdx) {
+            mCohCount = 0;
+            mCohHead = 0;
+            mLiveCoherencePct = null;
+            mLiveHarmonicAmp = null;
+        }
+        mLastObservedStageIdx = stageIdx;
+
+        var allowRmssdNow = (!mIsImstMode) || (isImstRest && mImstRestSec >= 15);
         var cosA = Math.cos(cycleAngleRad).toFloat();
         var sinA = Math.sin(cycleAngleRad).toFloat();
         var addedDiff = false;
         var addedCoh = false;
 
         for (var i = 0; i < intervalsMs.size(); i++) {
-            var rr = intervalsMs[i];
-            if (rr < 140 || rr > RR_MAX_MS) {
-                mPendingShortRr = null;
-                mPendingShortAtMs = null;
+            var clean = mRrFilter.ingest(intervalsMs[i], nowMs);
+            if (clean == null) {
+                if (mRrFilter.lastOutcome() == RrArtifactFilter.RESULT_REJECTED) {
+                    mPrevValidRr = null;
+                }
                 continue;
             }
-
-            // Layer 1: Anti-Harmonic Split-Beat Recombiner
-            //   - Enabled ONLY once >= 3 anchor beats exist (never off Beat 0!)
-            //   - Hard-capped at < 2 consecutive recombinations so high-HR IMST bursts NEVER sub-harmonically lock at 1/2x!
-            var anchor = (mRecentCount >= 3) ? medianOfRecentRr() : 0;
-            var hasAnchor = (anchor > 0);
-            var streamLive = (mLastRrAtMs != null && Fmt.elapsedMs(nowMs, mLastRrAtMs) <= 3500);
-            var canRecombine = (rr < RR_MIN_MS) || (mConsecutiveRecombines < 3);
-            if (mPendingShortRr != null) {
-                if (!hasAnchor || mPendingShortAtMs == null || Fmt.elapsedMs(nowMs, mPendingShortAtMs) > 1600) {
-                    mPendingShortRr = null;
-                    mPendingShortAtMs = null;
-                } else {
-                    var wasSubMin = ((mPendingShortRr as Number) < RR_MIN_MS);
-                    var sumRr = (mPendingShortRr as Number) + rr;
-                    var ancF = anchor.toFloat();
-                    if (sumRr.toFloat() < ancF * 0.74f) {
-                        // Multi-way EMG chatter (e.g. [200, 210, 370]) -> accumulate sub-beat fragment
-                        mPendingShortRr = sumRr;
-                        mPendingShortAtMs = nowMs;
-                        continue;
-                    }
-                    mPendingShortRr = null;
-                    mPendingShortAtMs = null;
-                    if (sumRr.toFloat() >= ancF * 0.74f && sumRr.toFloat() <= ancF * 1.34f && (wasSubMin || mConsecutiveRecombines < 3)) {
-                        rr = sumRr;
-                        if (!wasSubMin) {
-                            mConsecutiveRecombines += 1;
-                        }
-                    } else if (rr < RR_MIN_MS) {
-                        continue;
-                    }
-                }
-            } else if (streamLive && hasAnchor && canRecombine && rr.toFloat() < anchor.toFloat() * 0.74f) {
-                mPendingShortRr = rr;
-                mPendingShortAtMs = nowMs;
-                continue;
-            } else {
-                mConsecutiveRecombines = 0;
-            }
-
-            if (rr < RR_MIN_MS || rr > RR_MAX_MS) {
-                continue;
-            }
-
-            // Layer 2: Asymmetric physiological step/median filter + strict 4-beat mutually consistent re-anchor
-            if (!passesMedianArtifactFilter(rr)) {
-                if (mLastRejectedRr != null) {
-                    var lastRejF = (mLastRejectedRr as Number).toFloat();
-                    var rejDiff = (rr - (mLastRejectedRr as Number)).abs().toFloat();
-                    if ((rejDiff / lastRejF) <= 0.15f) {
-                        mConsecutiveRejects += 1;
-                    } else {
-                        mConsecutiveRejects = 1;
-                    }
-                } else {
-                    mConsecutiveRejects = 1;
-                }
-                mLastRejectedRr = rr;
-                if (mConsecutiveRejects < 4) {
-                    continue;
-                }
-                // 4 consecutive mutually consistent beats at a genuinely shifted baseline -> re-anchor cleanly
-                mRecentCount = 0;
-                mRecentHead = 0;
-                mMed3Count = 0;
-                mMed3Head = 0;
-                mPrevValidRr = null;
-                mDisplayBpm = null;
-                mWaveSmoothBpm = null;
-                mConsecutiveRecombines = 0;
-            }
-            mConsecutiveRejects = 0;
-            mLastRejectedRr = null;
-
-            pushRecentRr(rr);
+            var rr = clean as Number;
             var med3Rr = pushAndGetMedian3Rr(rr);
             mLastRrAtMs = nowMs;
 
@@ -334,8 +278,9 @@ class BiofeedbackEngine {
             mBpmSum += med3Bpm;
             mBpmCount += 1;
 
-            // 1. Consecutive R-R difference -> textbook rMSSD (preserving deep resonance vagal swings up to 42%/beat)
-            if (mPrevValidRr != null) {
+            // 1. Strictly ADJACENT consecutive R-R difference -> textbook rMSSD
+            //    In IMST mode, strictly suppressed during loaded Mueller maneuvers & first 15s of rest washout!
+            if (allowRmssdNow && mRrFilter.lastBeatWasAdjacent() && mPrevValidRr != null) {
                 var prev = mPrevValidRr as Number;
                 var delta = (rr - prev).toFloat();
                 var ratio = (delta < 0.0f ? -delta : delta) / prev.toFloat();
@@ -348,15 +293,17 @@ class BiofeedbackEngine {
                     addedDiff = true;
                 }
             }
-            mPrevValidRr = rr;
+            mPrevValidRr = allowRmssdNow ? rr : null;
 
-            // 2. Per-breath RSA Peak-to-Trough Swing & Coherence (active paced breathing)
+            // 2. Per-breath RSA Peak-to-Trough Swing & Coherence (attributed to the breath's OWN stage!)
             if (!isImstRest) {
                 if (mActiveCycleIdx >= 0 && cycleIdx != mActiveCycleIdx) {
-                    commitCompletedBreathRsa(stageIdx, isScored);
+                    commitCompletedBreathRsa(mActiveCycleStageIdx, mActiveCycleIsScored);
                 }
                 if (mActiveCycleIdx != cycleIdx) {
                     mActiveCycleIdx = cycleIdx;
+                    mActiveCycleStageIdx = stageIdx;
+                    mActiveCycleIsScored = isScored;
                     mCycleBeats = 0;
                     mCycleMinBpm = 999.0f;
                     mCycleMaxBpm = 0.0f;
@@ -435,30 +382,49 @@ class BiofeedbackEngine {
             mDisplayBpm = null;
         }
 
-        // Detect transition into IMST 60s recovery interval
+        // Flush coherence ring on stage transition in Resonance Finder
+        if (!mIsImstMode && mLastObservedStageIdx >= 0 && stageIdx != mLastObservedStageIdx) {
+            mCohCount = 0;
+            mCohHead = 0;
+            mLiveCoherencePct = null;
+            mLiveHarmonicAmp = null;
+        }
+        mLastObservedStageIdx = stageIdx;
+
+        // Detect transition into / out of IMST 60s recovery interval & track 15s Mueller washout
         if (isImstRest && !mWasImstRest) {
-            commitCompletedBreathRsa(stageIdx, false);
+            commitCompletedBreathRsa(mActiveCycleStageIdx, false);
             var endAnchor = (mDisplayBpm != null) ? mDisplayBpm : mInstBpm;
             mImstSetEndBpm = endAnchor;
             mImstRestMinBpm = endAnchor;
+            mImstRestSec = 1;
+            mPrevValidRr = null;
+        } else if (isImstRest) {
+            mImstRestSec += 1;
         } else if (!isImstRest && mWasImstRest) {
+            mImstRestSec = 0;
             mActiveCycleIdx = cycleIdx;
+            mActiveCycleStageIdx = stageIdx;
+            mActiveCycleIsScored = isScored;
             mCycleBeats = 0;
             mCycleMinBpm = 999.0f;
             mCycleMaxBpm = 0.0f;
+            mPrevValidRr = null;
         }
         mWasImstRest = isImstRest;
 
         if (!isImstRest && mActiveCycleIdx >= 0 && cycleIdx != mActiveCycleIdx) {
-            commitCompletedBreathRsa(stageIdx, isScored);
+            commitCompletedBreathRsa(mActiveCycleStageIdx, mActiveCycleIsScored);
             mActiveCycleIdx = cycleIdx;
+            mActiveCycleStageIdx = stageIdx;
+            mActiveCycleIsScored = isScored;
             mCycleBeats = 0;
             mCycleMinBpm = 999.0f;
             mCycleMaxBpm = 0.0f;
         }
 
-        // Lock measured early-session rMSSD baseline from first 30 active seconds (never guessed!)
-        if (mBaselineRmssd == null && activeSec <= 35 && mLiveRmssd != null) {
+        // Lock measured early-session rMSSD baseline from first 30 active seconds (non-IMST only!)
+        if (!mIsImstMode && mBaselineRmssd == null && activeSec <= 35 && mLiveRmssd != null) {
             mBaselineSum += (mLiveRmssd as Number).toFloat();
             mBaselineTicks += 1;
             if (activeSec >= 25 && mBaselineTicks >= 5) {
@@ -473,6 +439,10 @@ class BiofeedbackEngine {
             if (isScored && stageIdx >= 0 && stageIdx < 5) {
                 mStageCohSum[stageIdx] += coh;
                 mStageCohCount[stageIdx] += 1;
+                if (mLiveHarmonicAmp != null) {
+                    mStageHarmSum[stageIdx] += (mLiveHarmonicAmp as Float);
+                    mStageHarmCount[stageIdx] += 1;
+                }
             }
         }
     }
@@ -500,50 +470,6 @@ class BiofeedbackEngine {
             mStageRsaSum[stageIdx] += swing;
             mStageRsaCount[stageIdx] += 1;
         }
-    }
-
-    // Asymmetric physiological artifact filter:
-    //   - Sympathetic cardio-acceleration cannot shorten RR by >26% in a single beat (`rr >= 0.74 * prev`),
-    //     blocking residual premature/EMG triggers (`77 -> 136 BPM`).
-    //   - Parasympathetic vagal braking during deep resonance exhalation can lengthen RR up to +42%/beat
-    //     (`rr <= 1.42 * prev`), while missed R-wave `2.0x` intervals are cleanly rejected.
-    private function passesMedianArtifactFilter(rr as Number) as Boolean {
-        var rrF = rr.toFloat();
-        if (mPrevValidRr != null) {
-            var prevF = (mPrevValidRr as Number).toFloat();
-            if (rrF < prevF * 0.74f || rrF > prevF * 1.42f) {
-                return false;
-            }
-        }
-        if (mRecentCount < 3) {
-            return true;
-        }
-        var med = medianOfRecentRr();
-        if (med <= 0) {
-            return true;
-        }
-        var medF = med.toFloat();
-        return (rrF >= medF * 0.66f) && (rrF <= medF * 1.58f);
-    }
-
-    private function medianOfRecentRr() as Number {
-        var n = mRecentCount;
-        if (n <= 0) {
-            return 0;
-        }
-        for (var i = 0; i < n; i++) {
-            mSortTmp[i] = mRecentRr[i];
-        }
-        for (var a = 1; a < n; a++) {
-            var key = mSortTmp[a];
-            var b = a - 1;
-            while (b >= 0 && mSortTmp[b] > key) {
-                mSortTmp[b + 1] = mSortTmp[b];
-                b -= 1;
-            }
-            mSortTmp[b + 1] = key;
-        }
-        return mSortTmp[n / 2];
     }
 
     private function pushAndGetMedian3Rr(rr as Number) as Number {
@@ -584,14 +510,6 @@ class BiofeedbackEngine {
             b = t3;
         }
         return b;
-    }
-
-    private function pushRecentRr(rr as Number) as Void {
-        mRecentRr[mRecentHead] = rr;
-        mRecentHead = (mRecentHead + 1) % 5;
-        if (mRecentCount < 5) {
-            mRecentCount += 1;
-        }
     }
 
     private function recomputeRmssd() as Void {
@@ -652,11 +570,27 @@ class BiofeedbackEngine {
         var det = scc * sss - scs * scs;
         if (det <= 0.001f || syy <= 0.15f) {
             mLiveCoherencePct = 0;
+            mLiveHarmonicAmp = 0.0f;
             return;
         }
+
+        // Solve 2x2 normal equations for OLS harmonic amplitude & physiological RSA phase alignment
+        var betaC = (sss * syc - scs * sys) / det;
+        var betaS = (scc * sys - scs * syc) / det;
+        var harmAmp = 2.0f * Math.sqrt(betaC * betaC + betaS * betaS).toFloat();
+        var phaseRad = Math.atan2(betaS, betaC).toFloat();
+
+        // Reject 180-deg inverted-phase anti-resonance (HR plunging on inhale / peaking on exhale)
+        if (phaseRad < -0.65f || phaseRad > 2.85f) {
+            mLiveCoherencePct = 0;
+            mLiveHarmonicAmp = 0.0f;
+            return;
+        }
+
         var num = sss * syc * syc + scc * sys * sys - 2.0f * scs * syc * sys;
         var r2 = Fmt.clampFloat(num / (det * syy), 0.0f, 1.0f);
         mLiveCoherencePct = Fmt.round(r2 * 100.0f);
+        mLiveHarmonicAmp = harmAmp;
     }
 
     // --- Public Readouts (Strictly null when unmeasured — zero guesses!) ---
@@ -745,17 +679,20 @@ class BiofeedbackEngine {
         return Fmt.round(mStageCohSum[stageIdx].toFloat() / mStageCohCount[stageIdx].toFloat());
     }
 
-    // Selects winning Resonance Finder stage (0..4) ONLY when >= 1 stage recorded >= 2 steady-state breaths.
+    // Selects winning Resonance Finder stage (0..4) using OLS harmonic RSA amplitude weighted by coherence
+    // ONLY when >= 1 stage recorded >= 2 steady-state breaths (immune to single-beat peak/trough outliers!).
     public function bestResonanceStage() as Number? {
         var bestIdx = null as Number?;
         var bestScore = -1.0f;
         for (var i = 0; i < 5; i++) {
             if (mStageRsaCount[i] >= 2) {
-                var meanRsa = mStageRsaSum[i] / mStageRsaCount[i].toFloat();
+                var amp = (mStageHarmCount[i] >= 2)
+                    ? (mStageHarmSum[i] / mStageHarmCount[i].toFloat())
+                    : (mStageRsaSum[i] / mStageRsaCount[i].toFloat());
                 var meanCoh = (mStageCohCount[i] > 0)
                     ? (mStageCohSum[i].toFloat() / mStageCohCount[i].toFloat())
                     : 50.0f;
-                var score = meanRsa * (0.50f + 0.50f * (meanCoh / 100.0f));
+                var score = amp * (0.50f + 0.50f * (meanCoh / 100.0f));
                 if (score > bestScore) {
                     bestScore = score;
                     bestIdx = i;

@@ -170,11 +170,12 @@ class WalkHikeView extends WatchUi.View {
         var clkStr = Fmt.clock(mins, is24Hour);
 
         if (phase == WorkoutSession.PHASE_LOBBY) {
+            var sleeping = mSession.isLobbySleeping();
             var locked = mSession.hrm.isConnected();
-            dc.setColor(locked ? 0x12A862 : 0xB88220, Graphics.COLOR_TRANSPARENT);
+            dc.setColor(sleeping ? 0x5B8CC4 : (locked ? 0x12A862 : 0xB88220), Graphics.COLOR_TRANSPARENT);
             dc.drawText(
                 cx, 134 + oy, fB24,
-                locked ? "STRAP READY" : "HRM SEARCH",
+                sleeping ? "SLEEPING" : (locked ? "STRAP READY" : "HRM SEARCH"),
                 Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
             );
             dc.setColor(0x9E9A92, Graphics.COLOR_TRANSPARENT);
@@ -186,7 +187,7 @@ class WalkHikeView extends WatchUi.View {
             dc.setColor(0x6E7685, Graphics.COLOR_TRANSPARENT);
             dc.drawText(
                 cx, 314 + oy, fB24,
-                mSession.modeName() + " · READY",
+                sleeping ? "TAP TO WAKE" : (mSession.modeName() + " · READY"),
                 Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
             );
             return;
@@ -364,7 +365,13 @@ class WalkHikeView extends WatchUi.View {
         var subStr = "TAP TO RECONNECT";
         var connectedBpm = null as Number?;
 
-        if (st == HrmManager.STATE_CONNECTED) {
+        if (mSession.isLobbySleeping()) {
+            borderCol = Pal.SKY;
+            bgCol = 0x0A1A2E;
+            iconGlyph = "C";
+            titleStr = "SLEEPING";
+            subStr = "TAP TO WAKE";
+        } else if (st == HrmManager.STATE_CONNECTED) {
             borderCol = Pal.HRM_OK;
             bgCol = Pal.HRM_OK_BG;
             titleStr = hrm.displayStrapTitle();
@@ -386,7 +393,7 @@ class WalkHikeView extends WatchUi.View {
 
         drawPill(dc, cardX, cardY, cardW, cardH, 24, bgCol, borderCol, 2);
 
-        if (st == HrmManager.STATE_CONNECTED && connectedBpm != null) {
+        if (!mSession.isLobbySleeping() && st == HrmManager.STATE_CONNECTED && connectedBpm != null) {
             var tW = dc.getTextWidthInPixels(titleStr, fB24);
             var headX = CX - ((28 + tW) / 2).toNumber();
             drawIcon(dc, headX + 10, cardY + 26, "C", borderCol);
@@ -950,27 +957,27 @@ class WalkHikeView extends WatchUi.View {
         var bannerTxt = "STRAP REQUIRED";
         var bannerCol = Pal.HRM_DROP;
         if (strapOk) {
-            if (stState == CardioRespEngine.STAM_WALL) {
+            if (stState == DfaStaminaEngine.STAM_WALL) {
                 bannerTxt = "REDLINE · WALL";
                 bannerCol = Pal.HRM_DROP;
-            } else if (stState == CardioRespEngine.STAM_DRIFT) {
-                bannerTxt = "HEAT · DRIFT";
+            } else if (stState == DfaStaminaEngine.STAM_DRIFT) {
+                bannerTxt = "TEMPO · HEAVY";
                 bannerCol = 0xFF9422;
-            } else if (stState == CardioRespEngine.STAM_SURGE) {
+            } else if (stState == DfaStaminaEngine.STAM_SURGE) {
                 bannerTxt = (mSession.mode() == WorkoutSession.MODE_HIKE) ? "CLIMB SURGE" : "PACE SURGE";
                 bannerCol = Pal.HRM_SEARCH;
-            } else if (stState == CardioRespEngine.STAM_CRUISE && stam != null) {
+            } else if (stState == DfaStaminaEngine.STAM_CRUISE && stam != null) {
                 bannerTxt = "ALL-DAY CRUISE";
                 bannerCol = Pal.HRM_OK;
-            } else if (stState == CardioRespEngine.STAM_NOISY) {
+            } else if (stState == DfaStaminaEngine.STAM_NOISY) {
                 bannerTxt = "SIGNAL NOISY";
                 bannerCol = Pal.HRM_SEARCH;
             } else {
                 var synced = ce.dfaWindowBeats();
-                if (synced > CardioRespEngine.DFA_MIN_BEATS) {
-                    synced = CardioRespEngine.DFA_MIN_BEATS;
+                if (synced > DfaStaminaEngine.DFA_MIN_BEATS) {
+                    synced = DfaStaminaEngine.DFA_MIN_BEATS;
                 }
-                bannerTxt = "SYNC R-R · " + synced.format("%d") + "/60";
+                bannerTxt = "SYNC R-R · " + synced.format("%d") + "/" + DfaStaminaEngine.DFA_MIN_BEATS.format("%d");
                 bannerCol = Pal.SKY;
             }
         }
@@ -1064,7 +1071,7 @@ class WalkHikeView extends WatchUi.View {
                 if (litCount > segCount) { litCount = segCount; }
             }
         } else if (warmupBeats > 0) {
-            litCount = ((warmupBeats * segCount) / CardioRespEngine.DFA_MIN_BEATS).toNumber();
+            litCount = ((warmupBeats * segCount) / DfaStaminaEngine.DFA_MIN_BEATS).toNumber();
             if (litCount > segCount) { litCount = segCount; }
         }
 
@@ -1415,9 +1422,18 @@ class WalkHikeView extends WatchUi.View {
         var sunVal = "--";
 
         if (solar != null) {
-            var sunUp = solar[:sunUp] as Boolean;
-            sunTitle = sunUp ? "TO SUNSET" : "TO SUNRISE";
-            sunVal = Fmt.durationMins(solar[:nextMin] as Number);
+            var polar = solar.hasKey(:polarState) ? (solar[:polarState] as Number) : 0;
+            if (polar == 1) {
+                sunTitle = "MIDNIGHT SUN";
+                sunVal = "24H DAY";
+            } else if (polar == -1) {
+                sunTitle = "POLAR NIGHT";
+                sunVal = "NO SUN";
+            } else {
+                var sunUp = solar[:sunUp] as Boolean;
+                sunTitle = sunUp ? "TO SUNSET" : "TO SUNRISE";
+                sunVal = Fmt.durationMins(solar[:nextMin] as Number);
+            }
         }
 
         dc.setColor(Pal.SUBTLE, Graphics.COLOR_TRANSPARENT);
@@ -1430,9 +1446,15 @@ class WalkHikeView extends WatchUi.View {
     // ------------------------------------------------------------------ Overlays & Saved Summary
 
     private function drawPausedFooterPill(dc as Graphics.Dc) as Void {
-        drawPill(dc, CX - 108, 390, 216, 44, 18, 0x331A06, Pal.HRM_SEARCH, 2);
-        dc.setColor(Pal.HRM_SEARCH, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(CX, 412, fB24, "PAUSED · PRESS START", Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        var prompt = mSession.isPausePromptPending();
+        var w = prompt ? 260 : 216;
+        drawPill(dc, CX - (w / 2).toNumber(), 390, w, 44, 18, prompt ? 0x3D1308 : 0x331A06, prompt ? Pal.CORAL : Pal.HRM_SEARCH, 2);
+        dc.setColor(prompt ? Pal.INK : Pal.HRM_SEARCH, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(
+            CX, 412, fB24,
+            prompt ? "STILL EXERCISING?" : "PAUSED · PRESS START",
+            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER
+        );
     }
 
     private function drawLapOverlayPill(dc as Graphics.Dc) as Void {

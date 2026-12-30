@@ -44,10 +44,13 @@ function hrm600GateNativeMenuPairingOnboardOhrSuppressionAndSavedShutdown(logger
 
     sess.saveSession();
     Test.assertEqual(sess.phase(), MobilitySession.PHASE_SAVED);
+    Test.assertEqual(sess.isSavedAutoExitArmed(), true);
     Test.assertEqual(sess.areRuntimeServicesActive(), false);
     Test.assertEqual(sess.isHighRateListenerActive(), false);
     Test.assertEqual(sess.hrm.isRadioActive(), false);
 
+    sess.returnToLobby();
+    Test.assertEqual(sess.isSavedAutoExitArmed(), false);
     sess.stopAppServices();
     return true;
 }
@@ -73,12 +76,13 @@ function singleDetentTouchSwipesNeverSkipMiddlePagesAndKeepAwakeCapsUnder48s(log
     Test.assertEqual(sess.mode(), MobilityMode.MODE_MOBILITY);
 
     // Lobby BLE 0x2A37 spike sanitizer blocks 76 -> 138 BPM 1-2s glitch
-    sess.acceptSanitizedSystemHr(76, 2000);
-    sess.acceptSanitizedSystemHr(138, 3000);
+    var tHr = System.getTimer();
+    sess.setSystemHrSampleForTest(76, tHr);
+    sess.acceptSanitizedSystemHr(138, tHr + 1000);
     Test.assertEqual(sess.effectiveHeartRate(), 76);
 
     // Lock strap and start active session
-    sess.hrm.onExternalHrPacket(76, "BLE", 0, 3500);
+    sess.hrm.onExternalHrPacket(76, "BLE", 0, tHr + 1500);
     Test.assertEqual(sess.requestStartFromLobby(), true);
     Test.assertEqual(sess.page(), MobilitySession.PAGE_ROM_SPHERE);
 
@@ -118,6 +122,23 @@ function singleDetentTouchSwipesNeverSkipMiddlePagesAndKeepAwakeCapsUnder48s(log
     sess.manageScreenKeepAwake(tStart + 112000, MobilitySession.DISPLAY_OFF, MobilitySession.DISPLAY_HIGH_POWER);
     sess.manageScreenKeepAwake(tStart + 120000, MobilitySession.DISPLAY_OFF, MobilitySession.DISPLAY_OFF);
     Test.assertEqual(sess.backlightPulseCountForTest(), pOff);
+
+    // Bug #6 Regression Guard: Past 15 min (900,000 ms) from genuine user start, AOD rest MUST NOT auto-rewake!
+    sess.manageScreenKeepAwake(tStart + 920000, MobilitySession.DISPLAY_HIGH_POWER, MobilitySession.DISPLAY_HIGH_POWER);
+    Test.assertEqual(sess.isKeepAwakeCoolingDown(), true);
+    var pCap = sess.backlightPulseCountForTest();
+    sess.manageScreenKeepAwake(tStart + 921000, MobilitySession.DISPLAY_LOW_POWER, MobilitySession.DISPLAY_HIGH_POWER);
+    sess.manageScreenKeepAwake(tStart + 930000, MobilitySession.DISPLAY_LOW_POWER, MobilitySession.DISPLAY_LOW_POWER);
+    Test.assertEqual(sess.isKeepAwakeCoolingDown(), true);
+    Test.assertEqual(sess.backlightPulseCountForTest(), pCap);
+
+    // 15-minute Paused inactivity prompt conserves passive radios & resets cleanly on acknowledge
+    sess.pauseSession();
+    var tp = System.getTimer();
+    Test.assertEqual(sess.checkPausedInactivityForTest(tp + 901000), true);
+    Test.assertEqual(sess.isPausePromptPending(), true);
+    sess.acknowledgeStillExercising();
+    Test.assertEqual(sess.isPausePromptPending(), false);
 
     sess.stopAppServices();
 

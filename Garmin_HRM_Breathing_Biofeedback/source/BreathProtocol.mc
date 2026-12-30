@@ -93,7 +93,7 @@ class BreathProtocol {
             return "6.5-4.5 BR/M · 5 STG";
         }
         if (imstVariant == IMST_CONT_30) {
-            return "1x30 REPS · POWER IN";
+            return "1x30 ENDUR (50%)";
         }
         if (imstVariant == IMST_3X10) {
             return "3x10 REPS · 45S REST";

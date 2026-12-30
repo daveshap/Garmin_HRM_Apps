@@ -65,61 +65,12 @@ module Pal {
 }
 
 module Fmt {
-    function round(x as Numeric) as Number {
-        var f = x.toFloat();
-        return (f < 0.0f) ? (f - 0.5f).toNumber() : (f + 0.5f).toNumber();
-    }
-
-    // Signed 32-bit wraparound-safe elapsed milliseconds between two System.getTimer() ticks.
-    // Returns -1 when startMs is null (callers always check `startMs != null` before comparing).
-    function elapsedMs(nowMs as Number, startMs as Number?) as Number {
-        if (startMs == null) {
-            return -1;
-        }
-        var diff32 = (nowMs.toLong() - (startMs as Number).toLong()) & 0xFFFFFFFFL;
-        if (diff32 >= 0x80000000L) {
-            return 0;
-        }
-        return diff32.toNumber();
-    }
-
-    function monotonicDeltaMs(nowMs as Number, prevMs as Number) as Number {
-        return elapsedMs(nowMs, prevMs);
-    }
-
-    function pulseSecondOn(nowMs as Number) as Boolean {
-        return (((nowMs.toLong() & 0xFFFFFFFFL) / 1000L) % 2L) == 0L;
-    }
-
-    // 12450 -> "12,450"
-    function thousands(n as Number) as String {
-        var neg = n < 0;
-        var chars = (neg ? -n : n).format("%d").toCharArray();
-        var len = chars.size();
-        var out = "";
-        for (var i = 0; i < len; i++) {
-            if (i > 0 && (len - i) % 3 == 0) {
-                out += ",";
-            }
-            out += chars[i];
-        }
-        return neg ? "-" + out : out;
-    }
-
-    // Elapsed timer in ms -> "42:18" (< 1h) or "1:14:09" (>= 1h).
-    function timerHMS(ms as Number?) as String {
-        if (ms == null || ms < 0) {
-            return "0:00";
-        }
-        var totalSec = (ms / 1000).toNumber();
-        var h = (totalSec / 3600).toNumber();
-        var m = ((totalSec % 3600) / 60).toNumber();
-        var s = totalSec % 60;
-        if (h > 0) {
-            return h.format("%d") + ":" + m.format("%02d") + ":" + s.format("%02d");
-        }
-        return m.format("%d") + ":" + s.format("%02d");
-    }
+    function round(x as Numeric) as Number { return CoreFmt.round(x); }
+    function elapsedMs(nowMs as Number, startMs as Number?) as Number { return CoreFmt.elapsedMs(nowMs, startMs); }
+    function monotonicDeltaMs(nowMs as Number, prevMs as Number) as Number { return CoreFmt.elapsedMs(nowMs, prevMs); }
+    function pulseSecondOn(nowMs as Number) as Boolean { return CoreFmt.pulseSecondOn(nowMs); }
+    function thousands(n as Number) as String { return CoreFmt.thousands(n); }
+    function timerHMS(ms as Number?) as String { return CoreFmt.timerHMS(ms); }
 
     // Speed in m/s -> "18.6" (MPH or KPH). Clamps stationary GPS jitter (< 0.25 m/s) to "0.0".
     function speedValue(speedMps as Float?, isMetric as Boolean) as String {

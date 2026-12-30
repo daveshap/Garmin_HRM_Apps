@@ -1,0 +1,7 @@
+<fitContributions>
+    <fitField id="0" displayInActivitySummary="true" sortOrder="0" precision="0"
+        dataLabel="@Strings.FitStepsLabel" unitLabel="@Strings.FitStepsUnits" />
+    <fitField id="2" displayInChart="true" sortOrder="1" precision="0"
+        chartTitle="@Strings.FitHrvLabel" dataLabel="@Strings.FitHrvLabel"
+        unitLabel="@Strings.FitHrvUnits" fillColor="#38BDF8" />
+</fitContributions>
